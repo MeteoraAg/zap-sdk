@@ -172,6 +172,25 @@ export function signAndSendTransaction(
   return result as TransactionMetadata;
 }
 
+// Sends `instructions` in one legacy transaction and expects it to fail with the Anchor error
+// `errorName`.
+export function expectAnchorError(
+  svm: LiteSVM,
+  instructions: TransactionInstruction[],
+  signers: Keypair[],
+  errorName: string,
+): void {
+  const transaction = new Transaction().add(...instructions);
+  transaction.recentBlockhash = svm.latestBlockhash();
+  transaction.sign(...signers);
+
+  const result = svm.sendTransaction(toKitTransaction(transaction));
+  expect(result).instanceOf(FailedTransactionMetadata);
+  expect(
+    (result as FailedTransactionMetadata).meta().logs().join("\n"),
+  ).to.contain(`Error Code: ${errorName}.`);
+}
+
 // Legacy transaction size limit in bytes.
 const MAX_TRANSACTION_SIZE = 1232;
 

@@ -37,6 +37,7 @@ import {
   zapInDammV2Indirect,
   buildJupiterBuildResponse,
   mockJupiterFetch,
+  expectAnchorError,
   SQRT_MAX_PRICE,
   SQRT_MIN_PRICE,
   SQRT_PRICE_70A_30B,
@@ -740,6 +741,99 @@ describe("Zap in DAMM V2", () => {
       expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
     });
   });
+
+  // Token A alone goes into a pool that holds both tokens, so the zap in swaps part of it through
+  // the pool. The pool is small enough for that swap to move its price.
+  describe("zap in bounds", () => {
+    const zapInAmount = new BN("1000000000");
+    let pool: PublicKey;
+    let position: PublicKey;
+    let positionNftMint: PublicKey;
+
+    beforeEach(async () => {
+      pool = await createDammV2Pool({
+        svm,
+        creator: admin,
+        tokenAMint,
+        tokenBMint,
+        sqrtPrice: SQRT_PRICE_70A_30B,
+        liquidity: LIQUIDITY_DELTA_2,
+      });
+      ({ position, positionNftMint } = await createPosition(svm, user, pool));
+    });
+
+    function zapIn(
+      maxSqrtPriceChangeBps: number,
+      bounds?: { maxSqrtPricePostSwapChangeBps?: number; minLiquidity?: BN },
+    ) {
+      return zapInDammV2Direct(
+        svm,
+        user.publicKey,
+        tokenAMint,
+        pool,
+        positionNftMint,
+        zapInAmount,
+        maxSqrtPriceChangeBps,
+        bounds,
+      );
+    }
+
+    // The pool price has not moved when the zap in makes its first deposit, so a bound of 0 holds
+    // there and only the bound after the swap decides.
+    it("bounds the price after the swap with maxSqrtPricePostSwapChangeBps, which defaults to maxSqrtPriceChangeBps", async () => {
+      expectAnchorError(
+        svm,
+        (await zapIn(0)).instructions,
+        [user],
+        "ExceededSlippage",
+      );
+
+      const { instructions } = await zapIn(0, {
+        maxSqrtPricePostSwapChangeBps: 1000,
+      });
+      sendInstructions(svm, instructions, [user]);
+
+      expect(getDammV2Position(svm, position).unlockedLiquidity.gtn(0)).to.be
+        .true;
+    });
+
+    it("fails below minLiquidity", async () => {
+      // The accounts a zap in changes, to run it again from the same state.
+      const { tokenAVault, tokenBVault } = getDammV2Pool(svm, pool);
+      const accounts = [
+        pool,
+        position,
+        tokenAVault,
+        tokenBVault,
+        getAssociatedTokenAddressSync(tokenAMint, user.publicKey),
+        getAssociatedTokenAddressSync(tokenBMint, user.publicKey),
+      ].map((address) => svm.getAccount(toAddress(address)));
+
+      sendInstructions(svm, (await zapIn(1000)).instructions, [user]);
+      const liquidity = getDammV2Position(svm, position).unlockedLiquidity;
+
+      for (const account of accounts) {
+        if (account.exists) {
+          svm.setAccount(account);
+        }
+      }
+      svm.expireBlockhash();
+
+      expectAnchorError(
+        svm,
+        (await zapIn(1000, { minLiquidity: liquidity.addn(1) })).instructions,
+        [user],
+        "InsufficientLiquidity",
+      );
+
+      const { instructions } = await zapIn(1000, { minLiquidity: liquidity });
+      sendInstructions(svm, instructions, [user]);
+
+      expect(getDammV2Position(svm, position).unlockedLiquidity.eq(liquidity))
+        .to.be.true;
+    });
+  });
+
   describe("zap in indirect", () => {
     it("zap in indirect - tokenC into tokenA-tokenB pool (proportional split)", async () => {
       const tokenCMint = createToken(svm, admin, admin.publicKey, null);

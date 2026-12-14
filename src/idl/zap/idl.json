@@ -2,7 +2,7 @@
   "address": "zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz",
   "metadata": {
     "name": "zap",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "spec": "0.1.0",
     "description": "Created with Anchor"
   },
@@ -38,6 +38,144 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "dlmm_pro_crossed_limit_order",
+      "discriminator": [
+        119,
+        36,
+        236,
+        37,
+        252,
+        145,
+        29,
+        1
+      ],
+      "accounts": [
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "pool_authority"
+        },
+        {
+          "name": "nft_mint",
+          "docs": [
+            "limit order nft mint, created by dlmm-pro",
+            "Check it is different from owner and rent payer to avoid user passing them wrongly"
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "nft_account",
+          "writable": true
+        },
+        {
+          "name": "limit_order",
+          "writable": true
+        },
+        {
+          "name": "tick_array_bitmap_extension",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "user_token_x",
+          "docs": [
+            "user token x. Its mint is checked here as dlmm-pro takes the swap direction from the mint",
+            "of user_token_in: with x and y swapped, an ask would run as a bid and still succeed"
+          ],
+          "writable": true
+        },
+        {
+          "name": "user_token_y",
+          "docs": [
+            "user token y, its mint is checked for the same reason as user_token_x"
+          ],
+          "writable": true
+        },
+        {
+          "name": "reserve_x",
+          "writable": true
+        },
+        {
+          "name": "reserve_y",
+          "writable": true
+        },
+        {
+          "name": "token_x_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "token_y_mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "oracle",
+          "writable": true
+        },
+        {
+          "name": "dlmm_pro_program",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n"
+        },
+        {
+          "name": "owner",
+          "docs": [
+            "owner of the tokens and of the limit order"
+          ],
+          "signer": true
+        },
+        {
+          "name": "rent_payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_x_program"
+        },
+        {
+          "name": "token_y_program"
+        },
+        {
+          "name": "nft_token_program"
+        },
+        {
+          "name": "system_program"
+        },
+        {
+          "name": "associated_token_program"
+        },
+        {
+          "name": "memo_program"
+        },
+        {
+          "name": "dlmm_pro_event_authority"
+        }
+      ],
+      "args": [
+        {
+          "name": "parameters",
+          "type": {
+            "defined": {
+              "name": "DlmmProCrossedLimitOrderParameters"
+            }
+          }
+        },
+        {
+          "name": "remaining_accounts_info",
+          "type": {
+            "defined": {
+              "name": "dlmm_pro::dlmm_pro::types::RemainingAccountsInfo"
+            }
+          }
+        }
+      ]
     },
     {
       "name": "initialize_ledger_account",
@@ -176,7 +314,109 @@
       ]
     },
     {
+      "name": "zap_in_damm2",
+      "discriminator": [
+        40,
+        192,
+        45,
+        13,
+        244,
+        48,
+        19,
+        68
+      ],
+      "accounts": [
+        {
+          "name": "ledger",
+          "writable": true
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "pool_authority"
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "token_a_account",
+          "writable": true
+        },
+        {
+          "name": "token_b_account",
+          "writable": true
+        },
+        {
+          "name": "token_a_vault",
+          "writable": true
+        },
+        {
+          "name": "token_b_vault",
+          "writable": true
+        },
+        {
+          "name": "token_a_mint"
+        },
+        {
+          "name": "token_b_mint"
+        },
+        {
+          "name": "position_nft_account"
+        },
+        {
+          "name": "owner",
+          "docs": [
+            "owner of position"
+          ],
+          "signer": true,
+          "relations": [
+            "ledger"
+          ]
+        },
+        {
+          "name": "token_a_program"
+        },
+        {
+          "name": "token_b_program"
+        },
+        {
+          "name": "damm_program",
+          "address": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+        },
+        {
+          "name": "damm_event_authority"
+        }
+      ],
+      "args": [
+        {
+          "name": "pre_sqrt_price",
+          "type": "u128"
+        },
+        {
+          "name": "max_sqrt_price_change_bps",
+          "type": "u32"
+        },
+        {
+          "name": "max_sqrt_price_post_swap_change_bps",
+          "type": "u32"
+        },
+        {
+          "name": "min_liquidity",
+          "type": {
+            "option": "u128"
+          }
+        }
+      ]
+    },
+    {
       "name": "zap_in_damm_v2",
+      "docs": [
+        "Deprecated: use `zap_in_damm2`, which bounds the price at the first add liquidity and",
+        "after the swap separately. `max_sqrt_price_change_bps` bounds both here"
+      ],
       "discriminator": [
         243,
         243,
@@ -699,6 +939,21 @@
       ]
     }
   ],
+  "events": [
+    {
+      "name": "EvtDlmmProCrossedLimitOrder",
+      "discriminator": [
+        223,
+        244,
+        57,
+        53,
+        187,
+        114,
+        167,
+        44
+      ]
+    }
+  ],
   "errors": [
     {
       "code": 6000,
@@ -759,6 +1014,26 @@
       "code": 6011,
       "name": "MissingDlmmProTickArray",
       "msg": "Missing dlmm-pro tick array account"
+    },
+    {
+      "code": 6012,
+      "name": "InvalidDlmmProCrossedLimitOrderParameters",
+      "msg": "Invalid dlmm-pro crossed limit order parameters"
+    },
+    {
+      "code": 6013,
+      "name": "TickIdNotReached",
+      "msg": "The swap stopped short of tick_id, so the order cannot be placed"
+    },
+    {
+      "code": 6014,
+      "name": "OrderAmountIsZero",
+      "msg": "Nothing is filled and the order amount after transfer fee is zero"
+    },
+    {
+      "code": 6015,
+      "name": "InsufficientLiquidity",
+      "msg": "The liquidity added is below min_liquidity"
     }
   ],
   "types": [
@@ -828,6 +1103,89 @@
           {
             "name": "padding_1",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CrossedLimitOrderStatus",
+      "docs": [
+        "How a crossed limit order ended"
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Filled"
+          },
+          {
+            "name": "OrderPlaced"
+          },
+          {
+            "name": "TickIdNotReached"
+          },
+          {
+            "name": "OrderAmountZero"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DlmmProCrossedLimitOrderParameters",
+      "docs": [
+        "A crossed limit order, as on a CEX: an order whose price is already crossed by the other side",
+        "of the book first fills against it, and only the rest rests as an order. The swap fills up to",
+        "the price of `tick_id`, and what is left of `amount` is placed as an order at `tick_id`"
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "is_ask_side",
+            "docs": [
+              "Ask sells x at `tick_id` or higher, bid buys x with y at `tick_id` or lower"
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "amount",
+            "docs": [
+              "Input amount (x for ask, y for bid), including token-2022 transfer fee"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "tick_id",
+            "docs": [
+              "Tick of the order and price limit of the swap, must be aligned to the pool tick spacing.",
+              "The swap never moves the price past `tick_id`, so it takes no minimum output. The fees come",
+              "on top of that price and are bounded by `fee_limit` only"
+            ],
+            "type": "i32"
+          },
+          {
+            "name": "fee_limit",
+            "docs": [
+              "Fee bounds of the swap (`None` means no bound), only checked when some input is filled, so",
+              "not when the swap is skipped or fills nothing"
+            ],
+            "type": {
+              "defined": {
+                "name": "FeeLimit"
+              }
+            }
+          },
+          {
+            "name": "allow_partial_fill",
+            "docs": [
+              "What happens when the swap stops short of `tick_id` (a tick array with liquidity before it",
+              "is not passed), where no order can be placed. `true` keeps the fill and leaves what is left",
+              "of `amount` with the owner (`CrossedLimitOrderStatus::TickIdNotReached`), so a long fill",
+              "can be split over several transactions. `false` fails with `TickIdNotReached` instead,",
+              "reverting the fill. A swap that fills nothing fails with `TickIdNotReached` either way, as",
+              "there is no fill to keep"
+            ],
+            "type": "bool"
           }
         ]
       }
@@ -1120,6 +1478,78 @@
       }
     },
     {
+      "name": "EvtDlmmProCrossedLimitOrder",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "status",
+            "type": {
+              "defined": {
+                "name": "CrossedLimitOrderStatus"
+              }
+            }
+          },
+          {
+            "name": "limit_order",
+            "docs": [
+              "Some only when `status` is `OrderPlaced`"
+            ],
+            "type": {
+              "option": "pubkey"
+            }
+          },
+          {
+            "name": "is_ask_side",
+            "type": "bool"
+          },
+          {
+            "name": "tick_id",
+            "type": "i32"
+          },
+          {
+            "name": "amount",
+            "docs": [
+              "Input amount, including token-2022 transfer fee"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "filled_amount",
+            "docs": [
+              "Input taken by the swap, including token-2022 transfer fee"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "output_amount",
+            "docs": [
+              "Output the owner received from the swap, after token-2022 transfer fee"
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "order_amount",
+            "docs": [
+              "Amount the order holds, after token-2022 transfer fee. 0 when no order was placed.",
+              "`filled_amount + order_amount` is below `amount` when no order was placed for what the",
+              "swap left (`TickIdNotReached`, `OrderAmountZero`), or with a transfer fee on the order",
+              "deposit: the fee, plus rounding dust that stays with the owner"
+            ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "FeeConfig",
       "serialization": "bytemuck",
       "repr": {
@@ -1142,6 +1572,32 @@
               "defined": {
                 "name": "DynamicFeeConfig"
               }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeeLimit",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "max_transfer_fee_input_mint_bps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "max_transfer_fee_output_mint_bps",
+            "type": {
+              "option": "u16"
+            }
+          },
+          {
+            "name": "max_trading_fee_numerator",
+            "type": {
+              "option": "u64"
             }
           }
         ]

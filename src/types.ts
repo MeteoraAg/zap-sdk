@@ -258,6 +258,10 @@ export type GetZapInDammV2DirectPoolParams = {
   pool: PublicKey;
   positionNftMint: PublicKey;
   maxSqrtPriceChangeBps: number;
+  /** Max change of the pool sqrt price, in bps, after the zap in swaps through the pool. Defaults to `maxSqrtPriceChangeBps`. */
+  maxSqrtPricePostSwapChangeBps?: number;
+  /** Fails the zap in when it adds less liquidity than this to the position. `null` or omitted skips the check. */
+  minLiquidity?: BN | null;
   maxTransferAmountExtendPercentage: number;
   slippageBps: number;
   dammV2Quote: {
@@ -283,6 +287,10 @@ export type GetZapInDammV2IndirectPoolParams = {
   pool: PublicKey;
   positionNftMint: PublicKey;
   maxSqrtPriceChangeBps: number;
+  /** Max change of the pool sqrt price, in bps, after the zap in swaps through the pool. Defaults to `maxSqrtPriceChangeBps`. */
+  maxSqrtPricePostSwapChangeBps?: number;
+  /** Fails the zap in when it adds less liquidity than this to the position. `null` or omitted skips the check. */
+  minLiquidity?: BN | null;
   maxTransferAmountExtendPercentage: number;
   slippageBps: number;
   jupiterQuoteToA: JupiterQuoteResponse | null;
@@ -314,6 +322,8 @@ export type ZapInDammV2DirectPoolParam = {
   maxTransferAmount: BN;
   preSqrtPrice: BN;
   maxSqrtPriceChangeBps: number;
+  maxSqrtPricePostSwapChangeBps?: number;
+  minLiquidity?: BN | null;
   amount: BN;
   preInstructions: TransactionInstruction[];
   swapInstructions: TransactionInstruction[];
@@ -761,3 +771,35 @@ export type ZapInDlmmProIndirectPoolParam = ZapInDlmmProPoolParam & {
 };
 
 //#endregion Zap In Types
+
+//#region DLMM Pro Crossed Limit Order Types
+
+export type DlmmProFeeLimit = IdlTypes<Zap>["feeLimit"];
+
+export type OpenDlmmProCrossedLimitOrderParams = {
+  /** Owner of the tokens and of the limit order. Also pays the rent. */
+  user: PublicKey;
+  pool: PublicKey;
+  /** NFT mint of the limit order. It must sign the transaction, also when no order is placed. */
+  nftMint: PublicKey;
+  /** An ask sells token X at `tickId` or higher, a bid buys token X with token Y at `tickId` or lower. */
+  isAskSide: boolean;
+  /** Input amount, token X for an ask and token Y for a bid, including the Token 2022 transfer fee. */
+  amount: BN;
+  /** Tick of the order and price limit of the swap. Must be a multiple of the pool tick spacing. */
+  tickId: number;
+  /** Fee bounds of the swap. No bound when omitted. */
+  feeLimit?: DlmmProFeeLimit;
+  /**
+   * When the swap stops short of `tickId`, no order can be placed. `true` keeps what the swap
+   * filled and leaves the rest of `amount` with the user. `false`, the default, fails instead.
+   */
+  allowPartialFill?: boolean;
+  /**
+   * Most tick arrays the swap is given. A swap that needs more to reach `tickId` stops short of
+   * it. Defaults to 3.
+   */
+  maxTickArrays?: number;
+};
+
+//#endregion DLMM Pro Crossed Limit Order Types
