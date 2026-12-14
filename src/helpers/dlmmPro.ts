@@ -9,6 +9,8 @@ import {
   DlmmProClient,
   Pool,
   SwapParams,
+  TransferHookLeg,
+  derivePoolAuthority,
   deriveReserve,
   deriveTickArray,
   deriveTickArrayBitmapExtension,
@@ -38,11 +40,16 @@ export async function getDlmmProSwapInstruction(
   return swapInstruction;
 }
 
+/** `tickIdLimit` ends the selection at the tick array that holds it, for a swap that stops at that tick. */
 export async function getDlmmProTickArraysForSwap(
   client: DlmmProClient,
   pool: PublicKey,
   poolState: Pool,
   swapForY: boolean,
+  {
+    tickIdLimit,
+    maxTickArrays,
+  }: { tickIdLimit?: number; maxTickArrays?: number } = {},
 ): Promise<PublicKey[]> {
   const extensionState =
     poolState.isBitmapExtensionInitialized === 1
@@ -50,8 +57,14 @@ export async function getDlmmProTickArraysForSwap(
           deriveTickArrayBitmapExtension(pool),
         )
       : null;
-  return tickArraysForSwap({ pool, poolState, extensionState, swapForY })
-    .tickArrays;
+  return tickArraysForSwap({
+    pool,
+    poolState,
+    extensionState,
+    swapForY,
+    tickIdLimit,
+    maxTickArrays,
+  }).tickArrays;
 }
 
 /**
@@ -117,35 +130,48 @@ export function getDlmmProZapInTickArrays(
     }));
 }
 
-/** Returns no accounts and no slices when neither mint has a transfer hook. */
-export async function getDlmmProDepositTransferHookAccounts(
-  connection: Connection,
-  params: {
-    pool: PublicKey;
-    user: PublicKey;
-    tokenXMint: PublicKey;
-    tokenYMint: PublicKey;
-    userTokenX: PublicKey;
-    userTokenY: PublicKey;
-  },
-): Promise<{
+type DlmmProTransferHookParams = {
+  pool: PublicKey;
+  user: PublicKey;
+  tokenXMint: PublicKey;
+  tokenYMint: PublicKey;
+  userTokenX: PublicKey;
+  userTokenY: PublicKey;
+};
+
+type DlmmProTransferHookAccounts = {
   remainingAccounts: AccountMeta[];
   remainingAccountsInfo: IdlTypes<Zap>["dlmmProDlmmProTypesRemainingAccountsInfo"];
-}> {
-  const { pool, user, tokenXMint, tokenYMint, userTokenX, userTokenY } = params;
+};
+
+// A deposit moves the token from the user to its reserve, a withdrawal moves it back, signed by
+// the pool authority.
+function getTransferHookLeg(
+  pool: PublicKey,
+  user: PublicKey,
+  mint: PublicKey,
+  userToken: PublicKey,
+  isDeposit: boolean,
+): TransferHookLeg {
+  const reserve = deriveReserve(mint, pool);
+  return isDeposit
+    ? { mint, source: userToken, destination: reserve, authority: user }
+    : {
+        mint,
+        source: reserve,
+        destination: userToken,
+        authority: derivePoolAuthority(),
+      };
+}
+
+async function getTransferHookAccounts(
+  connection: Connection,
+  legX: TransferHookLeg,
+  legY: TransferHookLeg,
+): Promise<DlmmProTransferHookAccounts> {
   const [transferHookX, transferHookY] = await Promise.all([
-    getExtraAccountMetasForTransferHook(connection, {
-      mint: tokenXMint,
-      source: userTokenX,
-      destination: deriveReserve(tokenXMint, pool),
-      authority: user,
-    }),
-    getExtraAccountMetasForTransferHook(connection, {
-      mint: tokenYMint,
-      source: userTokenY,
-      destination: deriveReserve(tokenYMint, pool),
-      authority: user,
-    }),
+    getExtraAccountMetasForTransferHook(connection, legX),
+    getExtraAccountMetasForTransferHook(connection, legY),
   ]);
 
   const slices = [
@@ -157,4 +183,33 @@ export async function getDlmmProDepositTransferHookAccounts(
     remainingAccounts: [...transferHookX, ...transferHookY],
     remainingAccountsInfo: { slices },
   };
+}
+
+/** Returns no accounts and no slices when neither mint has a transfer hook. */
+export async function getDlmmProDepositTransferHookAccounts(
+  connection: Connection,
+  params: DlmmProTransferHookParams,
+): Promise<DlmmProTransferHookAccounts> {
+  const { pool, user, tokenXMint, tokenYMint, userTokenX, userTokenY } = params;
+  return getTransferHookAccounts(
+    connection,
+    getTransferHookLeg(pool, user, tokenXMint, userTokenX, true),
+    getTransferHookLeg(pool, user, tokenYMint, userTokenY, true),
+  );
+}
+
+/**
+ * Transfer hook accounts of a swap, which deposits its input token and withdraws its output token.
+ * Returns no accounts and no slices when neither mint has a transfer hook.
+ */
+export async function getDlmmProSwapTransferHookAccounts(
+  connection: Connection,
+  params: DlmmProTransferHookParams & { swapForY: boolean },
+): Promise<DlmmProTransferHookAccounts> {
+  const { pool, user, tokenXMint, tokenYMint, userTokenX, userTokenY } = params;
+  return getTransferHookAccounts(
+    connection,
+    getTransferHookLeg(pool, user, tokenXMint, userTokenX, params.swapForY),
+    getTransferHookLeg(pool, user, tokenYMint, userTokenY, !params.swapForY),
+  );
 }

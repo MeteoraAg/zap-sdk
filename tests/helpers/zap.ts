@@ -111,6 +111,7 @@ export async function zapInDammV2Direct(
   positionNftMint: PublicKey,
   amountIn: BN,
   maxSlippageBps: number = 1000,
+  bounds: { maxSqrtPricePostSwapChangeBps?: number; minLiquidity?: BN } = {},
 ): Promise<ZapInstructionsResponse> {
   const zap = new Zap(createLiteSvmConnection(svm));
 
@@ -123,6 +124,7 @@ export async function zapInDammV2Direct(
     pool,
     positionNftMint,
     maxSqrtPriceChangeBps: maxSlippageBps,
+    ...bounds,
     maxTransferAmountExtendPercentage: 20,
     jupiterQuoteOptions: { maxAccounts: 40 },
     slippageBps: 300,

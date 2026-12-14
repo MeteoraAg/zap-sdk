@@ -41,6 +41,7 @@ import {
   ZapInDlmmProDirectPoolParam,
   ZapInDlmmProIndirectPoolParam,
   ZapOutThroughDlmmProParams,
+  OpenDlmmProCrossedLimitOrderParams,
 } from "./types";
 
 import {
@@ -61,6 +62,7 @@ import {
   deriveDlmmProEventAuthority,
   getDlmmProDepositTransferHookAccounts,
   getDlmmProSwapInstruction,
+  getDlmmProSwapTransferHookAccounts,
   getDlmmProTickArraysForSwap,
   getDlmmProZapInTickArrays,
   convertLamportsToUiAmount,
@@ -126,12 +128,16 @@ import DLMM, {
 import {
   DlmmProClient,
   Pool as DlmmProPool,
+  deriveLimitOrder as deriveDlmmProLimitOrder,
+  deriveOracle as deriveDlmmProOracle,
   derivePoolAuthority as deriveDlmmProPoolAuthority,
   derivePosition as deriveDlmmProPosition,
   deriveReserve as deriveDlmmProReserve,
+  deriveTickArray as deriveDlmmProTickArray,
   deriveTickArrayBitmapExtension,
   findNftAccount as findDlmmProNftAccount,
   getTokenProgram as getDlmmProTokenProgram,
+  tickIndexFromId as dlmmProTickIndexFromId,
 } from "@meteora-ag/dlmm-pro-sdk";
 import Decimal from "decimal.js";
 import {
@@ -230,6 +236,8 @@ export class Zap {
     positionNftAccount: PublicKey;
     preSqrtPrice: BN;
     maxSqrtPriceChangeBps: number;
+    maxSqrtPricePostSwapChangeBps: number;
+    minLiquidity: BN | null;
     tokenAMint: PublicKey;
     tokenBMint: PublicKey;
     tokenAVault: PublicKey;
@@ -246,6 +254,8 @@ export class Zap {
       positionNftAccount,
       preSqrtPrice,
       maxSqrtPriceChangeBps,
+      maxSqrtPricePostSwapChangeBps,
+      minLiquidity,
       tokenAMint,
       tokenBMint,
       tokenAVault,
@@ -257,7 +267,12 @@ export class Zap {
     } = params;
 
     return await this.zapProgram.methods
-      .zapInDammV2(preSqrtPrice, maxSqrtPriceChangeBps)
+      .zapInDamm2(
+        preSqrtPrice,
+        maxSqrtPriceChangeBps,
+        maxSqrtPricePostSwapChangeBps,
+        minLiquidity,
+      )
       .accountsPartial({
         ledger: deriveLedgerAccount(user),
         pool,
@@ -626,7 +641,9 @@ export class Zap {
    * @param params.amountIn - The amount of input token
    * @param params.inputTokenMint - The input token mint
    * @param params.positionNftMint - The position NFT mint account's public key
-   * @param params.maxSqrtPriceChangeBps - The maximum sqrt price change in basis points
+   * @param params.maxSqrtPriceChangeBps - The maximum change of the pool sqrt price, in basis points, between this call and the first deposit of the zap in
+   * @param params.maxSqrtPricePostSwapChangeBps - Optional maximum change of the pool sqrt price, in basis points, between this call and the end of the swap the zap in makes through the pool. Defaults to `maxSqrtPriceChangeBps`
+   * @param params.minLiquidity - Optional minimum liquidity the zap in adds to the position. The zap in fails below it
    * @param params.slippageBps - The swap slippage tolerance in basis points
    * @param params.dammV2Quote - The DAMM V2 swap quote for exactly 1 input token in lamports (used for price calculation, not the actual amountIn)
    * @param params.jupiterQuote - The Jupiter swap quote for exactly 1 input token in lamports (used for price calculation, not the actual amountIn)
@@ -647,6 +664,8 @@ export class Zap {
       amountIn,
       positionNftMint,
       maxSqrtPriceChangeBps,
+      maxSqrtPricePostSwapChangeBps,
+      minLiquidity,
       slippageBps,
       dammV2Quote,
       jupiterQuote,
@@ -903,6 +922,8 @@ export class Zap {
       maxTransferAmount,
       preSqrtPrice: poolState.sqrtPrice,
       maxSqrtPriceChangeBps,
+      maxSqrtPricePostSwapChangeBps,
+      minLiquidity,
       preInstructions,
       swapInstructions,
       addressLookupTableAccounts,
@@ -924,7 +945,9 @@ export class Zap {
    * @param params.amountIn - The amount of input token
    * @param params.inputTokenMint - The input token mint
    * @param params.positionNftMint - The position NFT mint account's public key
-   * @param params.maxSqrtPriceChangeBps - The maximum sqrt price change in basis points
+   * @param params.maxSqrtPriceChangeBps - The maximum change of the pool sqrt price, in basis points, between this call and the first deposit of the zap in
+   * @param params.maxSqrtPricePostSwapChangeBps - Optional maximum change of the pool sqrt price, in basis points, between this call and the end of the swap the zap in makes through the pool. Defaults to `maxSqrtPriceChangeBps`
+   * @param params.minLiquidity - Optional minimum liquidity the zap in adds to the position. The zap in fails below it
    * @param params.slippageBps - The swap slippage tolerance in basis points
    * @param params.jupiterQuoteToA - The Jupiter quote for swapping to tokenA for exactly 1 input token in lamports (used for price calculation, not the actual amountIn)
    * @param params.jupiterQuoteToB - The Jupiter quote for swapping to tokenB for exactly 1 input token in lamports (used for price calculation, not the actual amountIn)
@@ -945,6 +968,8 @@ export class Zap {
       positionNftMint,
       amountIn,
       maxSqrtPriceChangeBps,
+      maxSqrtPricePostSwapChangeBps,
+      minLiquidity,
       maxTransferAmountExtendPercentage,
       slippageBps,
       jupiterQuoteToA,
@@ -1077,6 +1102,8 @@ export class Zap {
         position,
         positionNftAccount,
         maxSqrtPriceChangeBps,
+        maxSqrtPricePostSwapChangeBps,
+        minLiquidity,
         amount: new BN(0),
         isDirectPool: false,
         tokenAMint,
@@ -1136,6 +1163,8 @@ export class Zap {
         position,
         positionNftAccount,
         maxSqrtPriceChangeBps,
+        maxSqrtPricePostSwapChangeBps,
+        minLiquidity,
         amount: new BN(0),
         isDirectPool: false,
         tokenAMint,
@@ -1190,6 +1219,8 @@ export class Zap {
         position,
         positionNftAccount,
         maxSqrtPriceChangeBps,
+        maxSqrtPricePostSwapChangeBps,
+        minLiquidity,
         amount: new BN(0),
         isDirectPool: false,
         tokenAMint,
@@ -1244,6 +1275,8 @@ export class Zap {
         position,
         positionNftAccount,
         maxSqrtPriceChangeBps,
+        maxSqrtPricePostSwapChangeBps,
+        minLiquidity,
         amount: new BN(0),
         isDirectPool: false,
         tokenAMint,
@@ -1306,6 +1339,8 @@ export class Zap {
         position,
         positionNftAccount,
         maxSqrtPriceChangeBps,
+        maxSqrtPricePostSwapChangeBps,
+        minLiquidity,
         amount: new BN(0),
         isDirectPool: false,
         tokenAMint,
@@ -1407,7 +1442,9 @@ export class Zap {
    * @param params.isDirectPool - Whether this is a direct pool route
    * @param params.amount - The amount to deposit
    * @param params.preSqrtPrice - The sqrt price before the operation
-   * @param params.maxSqrtPriceChangeBps - The maximum sqrt price change in basis points
+   * @param params.maxSqrtPriceChangeBps - The maximum change of the pool sqrt price from `preSqrtPrice`, in basis points, at the first deposit of the zap in
+   * @param params.maxSqrtPricePostSwapChangeBps - Optional maximum change of the pool sqrt price from `preSqrtPrice`, in basis points, after the swap the zap in makes through the pool. Defaults to `maxSqrtPriceChangeBps`
+   * @param params.minLiquidity - Optional minimum liquidity the zap in adds to the position. The zap in fails below it
    * @param params.preInstructions - Instructions to run before the zap in, including the token accounts the Jupiter swaps need. Token account creation repeated here is removed
    * @param params.swapInstructions - Swap instructions to execute
    * @param params.addressLookupTableAccounts - Lookup tables used by the swap instructions
@@ -1432,6 +1469,8 @@ export class Zap {
       amount,
       preSqrtPrice,
       maxSqrtPriceChangeBps,
+      maxSqrtPricePostSwapChangeBps = maxSqrtPriceChangeBps,
+      minLiquidity = null,
       preInstructions,
       swapInstructions,
       addressLookupTableAccounts,
@@ -1531,6 +1570,8 @@ export class Zap {
       positionNftAccount,
       preSqrtPrice,
       maxSqrtPriceChangeBps,
+      maxSqrtPricePostSwapChangeBps,
+      minLiquidity,
       tokenAMint,
       tokenBMint,
       tokenAVault,
@@ -3339,4 +3380,151 @@ export class Zap {
       postInstructions,
     });
   }
+
+  //#region DLMM Pro Crossed Limit Order
+  /**
+   * Build the instructions of a crossed limit order on a DLMM Pro pool
+   *
+   * The order first swaps `amount` through the pool up to the price of `tickId`, then places what
+   * the swap left as a limit order at `tickId`. When the price has already reached `tickId` (an ask
+   * above the pool tick, a bid at or below it), nothing is swapped and the whole `amount` is
+   * placed. When the swap takes the whole `amount`, no order is placed.
+   *
+   * Instructions are ordered: setup (token accounts, wrap SOL), the crossed limit order, unwrap SOL.
+   * No compute budget instructions are included. The compute units of the crossed limit order
+   * grow with the ticks its swap crosses.
+   *
+   * @param params.user - The owner of the tokens and of the limit order, who also pays the rent
+   * @param params.pool - The DLMM Pro pool's public key
+   * @param params.nftMint - The NFT mint of the limit order. It must sign the transaction, also when no order is placed
+   * @param params.isAskSide - An ask sells token X at `tickId` or higher, a bid buys token X with token Y at `tickId` or lower
+   * @param params.amount - The input amount, token X for an ask and token Y for a bid, including the Token 2022 transfer fee
+   * @param params.tickId - The tick of the order and the price limit of the swap. It must be a multiple of the pool tick spacing
+   * @param params.feeLimit - Optional fee bounds of the swap. No bound when omitted
+   * @param params.allowPartialFill - When the swap stops short of `tickId`, no order can be placed. `true` keeps what the swap filled and leaves the rest of `amount` with the user. `false`, the default, fails instead
+   * @param params.maxTickArrays - Optional, the most tick arrays the swap is given. A swap that needs more to reach `tickId` stops short of it. Defaults to 3
+   * @returns The ordered instructions, with no lookup tables
+   */
+  async openDlmmProCrossedLimitOrder(
+    params: OpenDlmmProCrossedLimitOrderParams,
+  ): Promise<ZapInstructionsResponse> {
+    const {
+      user,
+      pool,
+      nftMint,
+      isAskSide,
+      amount,
+      tickId,
+      feeLimit = {
+        maxTransferFeeInputMintBps: null,
+        maxTransferFeeOutputMintBps: null,
+        maxTradingFeeNumerator: null,
+      },
+      allowPartialFill = false,
+      maxTickArrays,
+    } = params;
+
+    const client = new DlmmProClient(this.connection);
+    const poolState = await client.state.fetchPool(pool);
+    const { tokenXMint, tokenYMint } = poolState;
+    const tokenXProgram = getDlmmProTokenProgram(poolState.tokenXFlag);
+    const tokenYProgram = getDlmmProTokenProgram(poolState.tokenYFlag);
+
+    const {
+      tokenAccounts: [userTokenX, userTokenY],
+      instructions: setupInstructions,
+    } = getCreateAtaInstructions(user, [
+      { mint: tokenXMint, tokenProgram: tokenXProgram },
+      { mint: tokenYMint, tokenProgram: tokenYProgram },
+    ]);
+    if ((isAskSide ? tokenXMint : tokenYMint).equals(NATIVE_MINT)) {
+      setupInstructions.push(
+        ...wrapSOLInstruction(
+          user,
+          isAskSide ? userTokenX : userTokenY,
+          BigInt(amount.toString()),
+        ),
+      );
+    }
+
+    const cleanUpInstructions: TransactionInstruction[] = [];
+    if (tokenXMint.equals(NATIVE_MINT) || tokenYMint.equals(NATIVE_MINT)) {
+      const unwrapInstruction = unwrapSOLInstruction(user, user);
+      if (unwrapInstruction) {
+        cleanUpInstructions.push(unwrapInstruction);
+      }
+    }
+
+    // An ask swaps token X for token Y, down to `tickId`. A bid swaps token Y for token X, up to it.
+    const [swapTickArrays, transferHook] = await Promise.all([
+      getDlmmProTickArraysForSwap(client, pool, poolState, isAskSide, {
+        tickIdLimit: tickId,
+        maxTickArrays,
+      }),
+      getDlmmProSwapTransferHookAccounts(this.connection, {
+        pool,
+        user,
+        tokenXMint,
+        tokenYMint,
+        userTokenX,
+        userTokenY,
+        swapForY: isAskSide,
+      }),
+    ]);
+    // The program takes the last account as the tick array of the order and keeps it out of the
+    // swap, because DLMM Pro creates it when it does not exist yet.
+    const tickArrays = [
+      ...swapTickArrays,
+      deriveDlmmProTickArray(
+        pool,
+        dlmmProTickIndexFromId(tickId, poolState.tickSpacing),
+      ),
+    ].map((pubkey) => ({ pubkey, isSigner: false, isWritable: true }));
+
+    const crossedLimitOrderInstruction = await this.zapProgram.methods
+      .dlmmProCrossedLimitOrder(
+        { isAskSide, amount, tickId, feeLimit, allowPartialFill },
+        transferHook.remainingAccountsInfo,
+      )
+      .accountsPartial({
+        pool,
+        poolAuthority: deriveDlmmProPoolAuthority(),
+        nftMint,
+        nftAccount: findDlmmProNftAccount(nftMint, user),
+        limitOrder: deriveDlmmProLimitOrder(nftMint),
+        tickArrayBitmapExtension:
+          poolState.isBitmapExtensionInitialized === 1
+            ? deriveTickArrayBitmapExtension(pool)
+            : null,
+        userTokenX,
+        userTokenY,
+        reserveX: deriveDlmmProReserve(tokenXMint, pool),
+        reserveY: deriveDlmmProReserve(tokenYMint, pool),
+        tokenXMint,
+        tokenYMint,
+        oracle: deriveDlmmProOracle(pool),
+        dlmmProProgram: DLMM_PRO_PROGRAM_ID,
+        owner: user,
+        rentPayer: user,
+        tokenXProgram,
+        tokenYProgram,
+        nftTokenProgram: TOKEN_2022_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        memoProgram: MEMO_PROGRAM_ID,
+        dlmmProEventAuthority: deriveDlmmProEventAuthority(),
+      })
+      .remainingAccounts([...transferHook.remainingAccounts, ...tickArrays])
+      .instruction();
+
+    return {
+      instructions: [
+        ...setupInstructions,
+        crossedLimitOrderInstruction,
+        ...cleanUpInstructions,
+      ],
+      addressLookupTableAccounts: [],
+    };
+  }
+  //#endregion DLMM Pro Crossed Limit Order
 }

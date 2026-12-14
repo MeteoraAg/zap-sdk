@@ -9,6 +9,7 @@
   - [zapOutThroughDlmm](#zapOutThroughDlmm)
   - [zapOutThroughDlmmPro](#zapOutThroughDlmmPro)
   - [zapOutThroughJupiter](#zapOutThroughJupiter)
+  - [openDlmmProCrossedLimitOrder](#openDlmmProCrossedLimitOrder)
 
 - [Helper Functions](#helper-functions)
   - [getTokenProgramFromMint](#getTokenProgramFromMint)
@@ -28,13 +29,14 @@ type ZapInstructionsResponse = {
 };
 ```
 
-The methods are `buildZapInDammV2Transaction`, `buildZapInDlmmTransaction`, `buildZapInDlmmProTransaction`, `rebalanceDlmmPosition` (which also returns `estimation`), `zapOut`, `zapOutThroughJupiter`, `zapOutThroughDammV2`, `zapOutThroughDlmm` and `zapOutThroughDlmmPro`.
+The methods are `buildZapInDammV2Transaction`, `buildZapInDlmmTransaction`, `buildZapInDlmmProTransaction`, `rebalanceDlmmPosition` (which also returns `estimation`), `zapOut`, `zapOutThroughJupiter`, `zapOutThroughDammV2`, `zapOutThroughDlmm`, `zapOutThroughDlmmPro` and `openDlmmProCrossedLimitOrder`.
 
 `instructions` is in execution order:
 
 - Zap in (DAMM v2, DLMM and DLMM Pro): token account setup and SOL wrapping, then the swaps, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
 - `rebalanceDlmmPosition`: token account setup, then bin array initialization, then the position rebalance, then the swap, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
 - Zap out: token account setup, then the zap-out instruction, then SOL unwrapping.
+- `openDlmmProCrossedLimitOrder`: token account setup and SOL wrapping, then the crossed limit order instruction, then SOL unwrapping.
 
 The instructions must run in that order, but they can be split across several transactions at any point, because the state passed between steps is kept in accounts. Pack them in order and start a new transaction when the next instruction does not fit. When the instructions are split, a later transaction can fail after earlier ones landed (for example, the swap lands but the zap-in fails), so send split transactions as a Jito bundle.
 
@@ -43,6 +45,8 @@ The instructions must run in that order, but they can be split across several tr
 The returned instructions contain no compute budget instructions, including the ones the DLMM SDK adds to its swaps and rebalances, because the right limit depends on how the instructions are grouped. Set the compute unit limit and price for each transaction yourself, for example by simulating it. The DLMM zap-in instruction of `rebalanceDlmmPosition` was measured at about 462k compute units; without a compute unit limit a transaction gets 200k units per instruction (up to 1.4M), which may not cover it.
 
 The DLMM Pro zap-in instruction opens a new position, so the position NFT mint passed to `buildZapInDlmmProTransaction` must sign the transaction that holds it. Its compute units grow with the number of position ranges, and each tick array it creates adds to them. The limits of the instruction are listed in [ZAPIN_DLMM_PRO.md](https://github.com/MeteoraAg/zap-program/blob/main/ZAPIN_DLMM_PRO.md) of the Zap program.
+
+The DAMM v2 zap-in instruction compares the pool sqrt price with the `preSqrtPrice` the params were built against twice: before its first deposit, where the change is bounded by `maxSqrtPriceChangeBps`, and after it swaps through the pool, where the change is bounded by `maxSqrtPricePostSwapChangeBps`. Both are params of `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams`. `maxSqrtPricePostSwapChangeBps` is optional and defaults to `maxSqrtPriceChangeBps`. The second check only runs when the zap in swaps through the pool. The optional `minLiquidity` fails the zap in with `InsufficientLiquidity` when it adds less liquidity than that to the position, which bounds the result of the whole zap in, including its Jupiter swaps. One way to choose it is to simulate the zap in with the position account returned and take a share of the liquidity it adds.
 
 #### Example
 
@@ -405,6 +409,90 @@ const zapOutTx = await zap.zapOutThroughDlmmPro({
   - Get token programs for input mint
   - Build the zap out instructions
   - Build and send a transaction from them
+
+---
+
+### openDlmmProCrossedLimitOrder
+
+Opens a crossed limit order on a DLMM Pro pool: an order at a price the pool has already crossed first swaps through the pool up to that price, and only what is left is placed as a limit order.
+
+#### Function
+
+```typescript
+async openDlmmProCrossedLimitOrder(params: OpenDlmmProCrossedLimitOrderParams): Promise<ZapInstructionsResponse>
+```
+
+#### Parameters
+
+```typescript
+type OpenDlmmProCrossedLimitOrderParams = {
+  user: PublicKey;
+  pool: PublicKey;
+  nftMint: PublicKey;
+  isAskSide: boolean;
+  amount: BN;
+  tickId: number;
+  feeLimit?: DlmmProFeeLimit;
+  allowPartialFill?: boolean;
+  maxTickArrays?: number;
+};
+
+type DlmmProFeeLimit = {
+  maxTransferFeeInputMintBps: number | null;
+  maxTransferFeeOutputMintBps: number | null;
+  maxTradingFeeNumerator: BN | null;
+};
+```
+
+- `user`: the owner of the tokens and of the limit order, who also pays the rent.
+- `nftMint`: the NFT mint of the limit order, a new keypair.
+- `isAskSide`: an ask sells token X at `tickId` or higher, a bid buys token X with token Y at `tickId` or lower.
+- `amount`: the input amount, token X for an ask and token Y for a bid, including the Token 2022 transfer fee.
+- `tickId`: the tick of the order and the price limit of the swap, a multiple of the pool tick spacing.
+- `feeLimit`: fee bounds of the swap. A `null` field, or leaving `feeLimit` out, sets no bound.
+- `allowPartialFill`: what happens when the swap stops short of `tickId`, where no order can be placed. `true` keeps what the swap filled and leaves the rest of `amount` with the user. `false`, the default, fails with `TickIdNotReached`.
+- `maxTickArrays`: the most tick arrays the swap is given. Defaults to 3.
+
+#### Returns
+
+A `ZapInstructionsResponse`: the ordered instructions and an empty `addressLookupTableAccounts`. See [Building Transactions](#building-transactions).
+
+#### Example
+
+```typescript
+// the NFT mint of the limit order, it signs the transaction
+const nftMint = Keypair.generate();
+
+const { instructions, addressLookupTableAccounts } =
+  await zap.openDlmmProCrossedLimitOrder({
+    user: wallet.publicKey,
+    pool: dlmmProPoolAddress,
+    nftMint: nftMint.publicKey,
+    isAskSide: false,
+    amount: new BN(1000000000),
+    tickId,
+  });
+
+const { blockhash } = await connection.getLatestBlockhash();
+const transaction = new VersionedTransaction(
+  new TransactionMessage({
+    payerKey: wallet.publicKey,
+    recentBlockhash: blockhash,
+    instructions,
+  }).compileToV0Message(addressLookupTableAccounts),
+);
+transaction.sign([wallet, nftMint]);
+```
+
+#### Notes
+
+- An ask swaps token X for token Y down to `tickId`, a bid swaps token Y for token X up to it. The swap never moves the price past `tickId`, so it takes no minimum output amount. The fees come on top of that price and are bounded by `feeLimit`.
+- When the price has already reached `tickId` (an ask above the pool tick, a bid at or below it), nothing is swapped and the whole `amount` is placed as a limit order.
+- When the swap takes the whole `amount`, no order is placed. `nftMint` must sign the transaction in every case.
+- The swap is given the tick arrays it crosses on its way to `tickId`, at most `maxTickArrays` of them. When it needs more, it stops short of `tickId`. With `allowPartialFill`, a long fill can be split over several transactions: send the rest of `amount` in a new order. A swap that stops short without filling anything fails with `TickIdNotReached` with or without `allowPartialFill`.
+- The function creates the user's token accounts when they are missing. When the input token is SOL it wraps `amount`, and when either token is SOL it unwraps the user's wrapped SOL account at the end.
+- The Zap program emits the event `evtDlmmProCrossedLimitOrder` with `status` (`filled`, `orderPlaced`, `tickIdNotReached` or `orderAmountZero`), `limitOrder`, `filledAmount`, `outputAmount` and `orderAmount`. `orderAmountZero` means the Token 2022 transfer fee takes all of what the swap left, so no order is placed. Program logs can be truncated, so do not rely on the event alone: the limit order account, at `deriveLimitOrder(nftMint)` of `@meteora-ag/dlmm-pro-sdk`, exists only when an order was placed.
+- The crossed limit order instruction was measured at about 105k compute units when the swap is skipped, about 150k when the swap crosses three ticks in three tick arrays and about 200k when it crosses fifteen. Each tick the swap crosses adds to it.
 
 ---
 

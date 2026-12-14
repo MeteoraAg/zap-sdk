@@ -71,8 +71,8 @@ export async function getDlmmProPositionRanges(
   return positions;
 }
 
-// The fixture is the program deployed on mainnet, where only the hardcoded DLMM Pro admin can
-// create an operator, so write the operator account into the SVM.
+// Only the hardcoded DLMM Pro admin can create an operator, so write the operator account into the
+// SVM.
 async function setDlmmProOperator(
   svm: LiteSVM,
   client: DlmmProClient,
@@ -145,13 +145,15 @@ export async function createDlmmProPool(
   return pool;
 }
 
-// Returns the position NFT mint.
+// Returns the position NFT mint. The DLMM Pro SDK wraps `maxAmountY` when token Y is SOL, so a SOL
+// pool needs an amount the owner holds.
 export async function openDlmmProPositionAndAddLiquidity(
   svm: LiteSVM,
   owner: Keypair,
   pool: PublicKey,
   tickRange: TickRange,
   liquidity: BN,
+  maxAmountY: BN = U64_MAX,
 ): Promise<PublicKey> {
   const client = createDlmmProClient(svm);
   const { tokenXMint, tokenYMint } = await client.state.fetchPool(pool);
@@ -176,7 +178,7 @@ export async function openDlmmProPositionAndAddLiquidity(
     tickRanges: [tickRange],
     parameters: {
       maxAmountX: U64_MAX,
-      maxAmountY: U64_MAX,
+      maxAmountY,
       expectedLayoutVersion: null,
       bitmap: new BN(1),
       liquidities: [liquidity],

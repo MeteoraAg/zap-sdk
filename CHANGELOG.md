@@ -20,6 +20,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Breaking Changes
 
+## [2.2.0] - [PR #43](https://github.com/MeteoraAg/zap-sdk/pull/43)
+
+### Added
+
+- Support Zap program release 0.3.1, which adds the endpoints `zap_in_damm2` and `dlmm_pro_crossed_limit_order`.
+- Added `openDlmmProCrossedLimitOrder` to open a crossed limit order on a DLMM Pro pool: it swaps through the pool up to the tick of the order, then places what is left as a limit order at that tick. It creates the user's token accounts and wraps and unwraps SOL. The NFT mint of the limit order must sign the transaction.
+- Added the optional `maxSqrtPricePostSwapChangeBps` and `minLiquidity` to `getZapInDammV2DirectPoolParams`, `getZapInDammV2IndirectPoolParams` and `buildZapInDammV2Transaction`. `maxSqrtPricePostSwapChangeBps` bounds the price change after the zap in swaps through the pool and defaults to `maxSqrtPriceChangeBps`. `minLiquidity` fails the zap in when it adds less liquidity than that to the position.
+- Added the helper `getDlmmProSwapTransferHookAccounts`, and the optional `tickIdLimit` and `maxTickArrays` of `getDlmmProTickArraysForSwap`.
+- Added the types `OpenDlmmProCrossedLimitOrderParams` and `DlmmProFeeLimit`.
+- Added the example `openDlmmProCrossedLimitOrder`.
+
+### Changed
+
+- `buildZapInDammV2Transaction` builds the `zap_in_damm2` instruction instead of `zap_in_damm_v2`, which the Zap program deprecates. It needs Zap program release 0.3.1.
+- Zap program release 0.3.1 checks the price change of a DAMM v2 zap in before its first deposit, and after the swap only when the zap in swaps through the pool.
+- Bumped the dependency `@meteora-ag/dlmm-pro-sdk` to `^0.2.0-rc.0`. The DLMM Pro methods need DLMM Pro program release 0.2.0.
+
 ## [2.1.1] - [PR #42](https://github.com/MeteoraAg/zap-sdk/pull/42)
 
 ### Fixed
