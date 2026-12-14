@@ -35,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 - `buildZapInDammV2Transaction` builds the `zap_in_damm2` instruction instead of `zap_in_damm_v2`, which the Zap program deprecates. It needs Zap program release 0.3.1.
 - Zap program release 0.3.1 checks the price change of a DAMM v2 zap in before its first deposit, and after the swap only when the zap in swaps through the pool.
-- The DLMM Pro methods need DLMM Pro program release 0.2.0 and `@meteora-ag/dlmm-pro-sdk` 0.2.0.
+- Bumped the dependency `@meteora-ag/dlmm-pro-sdk` to `^0.2.0-rc.0`. The DLMM Pro methods need DLMM Pro program release 0.2.0.
 
 ## [2.1.1] - [PR #42](https://github.com/MeteoraAg/zap-sdk/pull/42)
 

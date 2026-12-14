@@ -1,6 +1,11 @@
 # only resolve versions published at least a week ago (in minutes), a compromised release is
 # usually caught and unpublished within days
 minimumReleaseAge: 10080
+# Meteora's own SDK, published from MeteoraAg/dlmm-pro-sdk. Zap release 0.3.1 needs its release for
+# DLMM Pro 0.2.0, which is only out as this release candidate. Only that version is exempt from
+# the wait. Drop the entry once the dependency moves to a release older than a week.
+minimumReleaseAgeExclude:
+  - "@meteora-ag/dlmm-pro-sdk@0.2.0-rc.0"
 
 auditConfig:
   # Advisories of transitive dependencies that need a major bump upstream, checked as not
