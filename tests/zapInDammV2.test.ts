@@ -1,10 +1,6 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import Decimal from "decimal.js";
 import { LiteSVM } from "litesvm";
-import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { expect } from "chai";
-import { getAssociatedTokenAddressSync, NATIVE_MINT } from "@solana/spl-token";
-import { lamports } from "@solana/kit";
-import { BN } from "@anchor-lang/core";
 import {
   CollectFeeMode,
   derivePositionAddress,
@@ -15,16 +11,17 @@ import {
 
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { Zap } from "../src/zap";
+import { type Address, type KeyPairSigner, lamports } from "@solana/kit";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
 import {
   startSvm,
   generateKpAndFund,
   sendInstructions,
   sendV0Instructions,
-  createLiteSvmConnection,
+  createSvmRpc,
   createToken,
   createNativeMint,
   wrapSol,
-  toAddress,
   mintToken,
   createDammV2Pool,
   createDammV2PoolWithConfig,
@@ -43,31 +40,31 @@ import {
   SQRT_PRICE_70A_30B,
   SQRT_PRICE_50A_50B,
   LIQUIDITY_DELTA_2,
+  getAssociatedTokenAddress,
+  LAMPORTS_PER_SOL,
 } from "./helpers";
 
 interface UserBalances {
-  tokenA: BN;
-  tokenB: BN;
+  tokenA: bigint;
+  tokenB: bigint;
 }
 
-function snapshotUserBalances(
+async function snapshotUserBalances(
   svm: LiteSVM,
-  pool: PublicKey,
-  user: PublicKey,
-): UserBalances {
+  pool: Address,
+  user: Address,
+): Promise<UserBalances> {
   const poolState = getDammV2Pool(svm, pool);
   const tokenAProgram = getTokenProgram(svm, poolState.tokenAMint);
   const tokenBProgram = getTokenProgram(svm, poolState.tokenBMint);
-  const userTokenA = getAssociatedTokenAddressSync(
+  const userTokenA = await getAssociatedTokenAddress(
     poolState.tokenAMint,
     user,
-    true,
     tokenAProgram,
   );
-  const userTokenB = getAssociatedTokenAddressSync(
+  const userTokenB = await getAssociatedTokenAddress(
     poolState.tokenBMint,
     user,
-    true,
     tokenBProgram,
   );
   return {
@@ -78,8 +75,8 @@ function snapshotUserBalances(
 
 function poolBalances(
   svm: LiteSVM,
-  pool: PublicKey,
-): { tokenA: BN; tokenB: BN } {
+  pool: Address,
+): { tokenA: bigint; tokenB: bigint } {
   const poolState = getDammV2Pool(svm, pool);
   const collectFeeMode = poolState.collectFeeMode as CollectFeeMode;
   const tokenA = getAmountAFromLiquidityDelta(
@@ -105,10 +102,10 @@ function poolBalances(
 
 describe("Zap in DAMM V2", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenAMint: PublicKey;
-  let tokenBMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenAMint: Address;
+  let tokenBMint: Address;
   let restoreJupiterFetch: (() => void) | null = null;
 
   afterEach(() => {
@@ -118,19 +115,19 @@ describe("Zap in DAMM V2", () => {
     }
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenAMint = createToken(svm, admin, admin.publicKey, null);
-    tokenBMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenAMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenBMint, admin, admin.publicKey);
+    tokenAMint = await createToken(svm, admin, admin.address, null);
+    tokenBMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenAMint, admin, admin.address);
+    await mintToken(svm, admin, tokenBMint, admin, admin.address);
 
-    mintToken(svm, admin, tokenAMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenBMint, admin, user.publicKey);
+    await mintToken(svm, admin, tokenAMint, admin, user.address);
+    await mintToken(svm, admin, tokenBMint, admin, user.address);
   });
 
   describe("zap in direct", () => {
@@ -149,21 +146,21 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
+      const zapInAmount = 1000000000n;
       const { instructions } = await zapInDammV2Direct(
         svm,
-        user.publicKey,
+        user,
         inputTokenMint,
         pool,
         positionNftMint,
         zapInAmount,
       );
 
-      sendInstructions(svm, instructions, [user]);
+      await sendInstructions(svm, instructions, user);
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenB into tokenA-tokenB pool", async () => {
@@ -180,67 +177,69 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
-      const { instructions, addressLookupTableAccounts } =
+      const zapInAmount = 1000000000n;
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Direct(
           svm,
-          user.publicKey,
+          user,
           inputTokenMint,
           pool,
           positionNftMint,
           zapInAmount,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     // Only a SOL input is wrapped. The input here is worth more than the user's 100 SOL,
     // so wrapping it as SOL would fail.
     it("zap in direct - tokenB into SOL-tokenB pool does not wrap the user's SOL", async () => {
       createNativeMint(svm);
-      svm.airdrop(
-        toAddress(admin.publicKey),
-        lamports(BigInt(30_000 * LAMPORTS_PER_SOL)),
-      );
-      wrapSol(svm, admin, BigInt(20_000 * LAMPORTS_PER_SOL));
+      svm.airdrop(admin.address, lamports(30_000n * LAMPORTS_PER_SOL));
+      await wrapSol(svm, admin, 20_000n * LAMPORTS_PER_SOL);
 
       const pool = await createDammV2Pool({
         svm,
         creator: admin,
         tokenAMint: NATIVE_MINT,
         tokenBMint,
-        liquidity: LIQUIDITY_DELTA_2.muln(10),
+        liquidity: LIQUIDITY_DELTA_2 * 10n,
       });
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const preUserLamports = svm.getBalance(toAddress(user.publicKey))!;
+      const preUserLamports = svm.getBalance(user.address)!;
 
-      const zapInAmount = new BN(200).mul(new BN(LAMPORTS_PER_SOL));
+      const zapInAmount = 200n * LAMPORTS_PER_SOL;
       const { instructions } = await zapInDammV2Direct(
         svm,
-        user.publicKey,
+        user,
         tokenBMint,
         pool,
         positionNftMint,
         zapInAmount,
       );
 
-      sendInstructions(svm, instructions, [user]);
+      await sendInstructions(svm, instructions, user);
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
 
       // Only transaction fees are paid in SOL; the temporary accounts' rent is returned.
-      const postUserLamports = svm.getBalance(toAddress(user.publicKey))!;
-      expect(
-        preUserLamports - postUserLamports < BigInt(LAMPORTS_PER_SOL / 100),
-      ).to.be.true;
+      const postUserLamports = svm.getBalance(user.address)!;
+      expect(preUserLamports - postUserLamports < LAMPORTS_PER_SOL / 100n).toBe(
+        true,
+      );
     });
 
     it("zap in direct - tokenA into single-sided tokenA pool", async () => {
@@ -250,39 +249,44 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MIN_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenB.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenB).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const inputTokenMint = poolState.tokenAMint;
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
-      const pre = snapshotUserBalances(svm, pool, user.publicKey);
+      const zapInAmount = 1000000000n;
+      const pre = await snapshotUserBalances(svm, pool, user.address);
 
-      const { instructions, addressLookupTableAccounts } =
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Direct(
           svm,
-          user.publicKey,
+          user,
           inputTokenMint,
           pool,
           positionNftMint,
           zapInAmount,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const post = snapshotUserBalances(svm, pool, user.publicKey);
+      const post = await snapshotUserBalances(svm, pool, user.address);
 
       // single-sided A pool: user's tokenB must be exactly unchanged (no swap)
-      expect(post.tokenB.eq(pre.tokenB)).to.be.true;
+      expect(post.tokenB === pre.tokenB).toBe(true);
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenB into single-sided tokenA pool (cross-side via Jupiter)", async () => {
@@ -291,7 +295,7 @@ describe("Zap in DAMM V2", () => {
         creator: admin,
         tokenAMint,
         tokenBMint,
-        configIndex: new BN(0),
+        configIndex: 0n,
         sqrtPrice: SQRT_PRICE_50A_50B,
       });
 
@@ -301,10 +305,10 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MIN_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenB.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenB).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const inputTokenMint = poolState.tokenBMint;
@@ -312,16 +316,16 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
+      const zapInAmount = 1000000000n;
 
-      const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+      const cpAmm = new CpAmm(createSvmRpc(svm));
       const swapQuote = cpAmm.getQuote({
         inAmount: zapInAmount,
         inputTokenMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPool) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPool),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
@@ -329,12 +333,12 @@ describe("Zap in DAMM V2", () => {
 
       restoreJupiterFetch = mockJupiterFetch(
         svm,
-        user.publicKey,
+        user.address,
         inputTokenMint,
         [{ outputMint: outputTokenMint, swapPool, outAmount: estimatedOut }],
       ).restore;
 
-      const zap = new Zap(createLiteSvmConnection(svm));
+      const zap = new Zap(createSvmRpc(svm));
 
       const jupiterQuote = await buildJupiterBuildResponse(
         svm,
@@ -343,14 +347,14 @@ describe("Zap in DAMM V2", () => {
           swapPool,
           outAmount: estimatedOut,
         },
-        user.publicKey,
+        user.address,
         inputTokenMint,
-        new BN("1000000000"),
+        1000000000n,
         estimatedOut,
       );
 
       const params = await zap.getZapInDammV2DirectPoolParams({
-        user: user.publicKey,
+        user,
         inputTokenMint,
         amountIn: zapInAmount,
         pool,
@@ -365,16 +369,16 @@ describe("Zap in DAMM V2", () => {
 
       const result = await zap.buildZapInDammV2Transaction(params);
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        [user],
+        result.addressesByLookupTableAddress,
+        user,
       );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenB into single-sided tokenA pool (cross-side via DammV2 fallback, no Jupiter quote)", async () => {
@@ -386,32 +390,32 @@ describe("Zap in DAMM V2", () => {
         tokenBMint,
         sqrtMinPrice: customSqrtMin,
         sqrtPrice: customSqrtMin,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenB.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenB).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const inputTokenMint = poolState.tokenBMint;
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("100000000");
+      const zapInAmount = 100000000n;
 
       // use dummy quote. cpAmm.getQuote errors out on CI machine
       const dammV2Quote = {
         swapInAmount: zapInAmount,
         consumedInAmount: zapInAmount,
-        swapOutAmount: new BN(0),
-        minSwapOutAmount: new BN(0),
-        totalFee: new BN(0),
+        swapOutAmount: 0n,
+        minSwapOutAmount: 0n,
+        totalFee: 0n,
         priceImpact: new Decimal(0),
       };
 
-      const zap = new Zap(createLiteSvmConnection(svm));
+      const zap = new Zap(createSvmRpc(svm));
 
       const params = await zap.getZapInDammV2DirectPoolParams({
-        user: user.publicKey,
+        user,
         inputTokenMint,
         amountIn: zapInAmount,
         pool,
@@ -425,20 +429,20 @@ describe("Zap in DAMM V2", () => {
       });
 
       // verify SDK chose DammV2 route, no swap transactions built
-      expect(params.swapInstructions.length).to.equal(0);
+      expect(params.swapInstructions.length).toBe(0);
 
       const result = await zap.buildZapInDammV2Transaction(params);
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        [user],
+        result.addressesByLookupTableAddress,
+        user,
       );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenB into single-sided tokenB pool", async () => {
@@ -448,39 +452,44 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MAX_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenA.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenA).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const inputTokenMint = poolState.tokenBMint;
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
-      const pre = snapshotUserBalances(svm, pool, user.publicKey);
+      const zapInAmount = 1000000000n;
+      const pre = await snapshotUserBalances(svm, pool, user.address);
 
-      const { instructions, addressLookupTableAccounts } =
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Direct(
           svm,
-          user.publicKey,
+          user,
           inputTokenMint,
           pool,
           positionNftMint,
           zapInAmount,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const post = snapshotUserBalances(svm, pool, user.publicKey);
+      const post = await snapshotUserBalances(svm, pool, user.address);
 
       // single-sided B pool: user's tokenA must be exactly unchanged (no swap)
-      expect(post.tokenA.eq(pre.tokenA)).to.be.true;
+      expect(post.tokenA === pre.tokenA).toBe(true);
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenA into single-sided tokenB pool (cross-side via Jupiter)", async () => {
@@ -489,7 +498,7 @@ describe("Zap in DAMM V2", () => {
         creator: admin,
         tokenAMint,
         tokenBMint,
-        configIndex: new BN(1),
+        configIndex: 1n,
         sqrtPrice: SQRT_PRICE_50A_50B,
       });
 
@@ -499,10 +508,10 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MAX_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenA.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenA).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const inputTokenMint = poolState.tokenAMint;
@@ -510,16 +519,16 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
+      const zapInAmount = 1000000000n;
 
-      const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+      const cpAmm = new CpAmm(createSvmRpc(svm));
       const swapQuote = cpAmm.getQuote({
-        inAmount: new BN(LAMPORTS_PER_SOL),
+        inAmount: LAMPORTS_PER_SOL,
         inputTokenMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPool) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPool),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
@@ -527,12 +536,12 @@ describe("Zap in DAMM V2", () => {
 
       restoreJupiterFetch = mockJupiterFetch(
         svm,
-        user.publicKey,
+        user.address,
         inputTokenMint,
         [{ outputMint: outputTokenMint, swapPool, outAmount: estimatedOut }],
       ).restore;
 
-      const zap = new Zap(createLiteSvmConnection(svm));
+      const zap = new Zap(createSvmRpc(svm));
 
       const jupiterQuote = await buildJupiterBuildResponse(
         svm,
@@ -541,14 +550,14 @@ describe("Zap in DAMM V2", () => {
           swapPool,
           outAmount: estimatedOut,
         },
-        user.publicKey,
+        user.address,
         inputTokenMint,
-        new BN("1000000000"),
+        1000000000n,
         estimatedOut,
       );
 
       const params = await zap.getZapInDammV2DirectPoolParams({
-        user: user.publicKey,
+        user,
         inputTokenMint,
         amountIn: zapInAmount,
         pool,
@@ -563,16 +572,16 @@ describe("Zap in DAMM V2", () => {
 
       const result = await zap.buildZapInDammV2Transaction(params);
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        [user],
+        result.addressesByLookupTableAddress,
+        user,
       );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenA into single-sided tokenB pool (cross-side via DammV2 fallback, no Jupiter quote)", async () => {
@@ -582,34 +591,34 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MAX_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenA.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenA).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const inputTokenMint = poolState.tokenAMint;
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("5000000");
+      const zapInAmount = 5000000n;
 
-      const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+      const cpAmm = new CpAmm(createSvmRpc(svm));
       const dammV2Quote = cpAmm.getQuote({
         inAmount: zapInAmount,
         inputTokenMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, pool) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, pool),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
 
-      const zap = new Zap(createLiteSvmConnection(svm));
+      const zap = new Zap(createSvmRpc(svm));
 
       const params = await zap.getZapInDammV2DirectPoolParams({
-        user: user.publicKey,
+        user,
         inputTokenMint,
         amountIn: zapInAmount,
         pool,
@@ -623,20 +632,20 @@ describe("Zap in DAMM V2", () => {
       });
 
       // verify SDK chose DammV2 route, no swap transactions built
-      expect(params.swapInstructions.length).to.equal(0);
+      expect(params.swapInstructions.length).toBe(0);
 
       const result = await zap.buildZapInDammV2Transaction(params);
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        [user],
+        result.addressesByLookupTableAddress,
+        user,
       );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenA into compounding fee pool", async () => {
@@ -655,22 +664,27 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
-      const { instructions, addressLookupTableAccounts } =
+      const zapInAmount = 1000000000n;
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Direct(
           svm,
-          user.publicKey,
+          user,
           inputTokenMint,
           pool,
           positionNftMint,
           zapInAmount,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenA into compounding fee pool (50A-50B)", async () => {
@@ -689,22 +703,27 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
-      const { instructions, addressLookupTableAccounts } =
+      const zapInAmount = 1000000000n;
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Direct(
           svm,
-          user.publicKey,
+          user,
           inputTokenMint,
           pool,
           positionNftMint,
           zapInAmount,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in direct - tokenB into compounding fee pool", async () => {
@@ -723,32 +742,37 @@ describe("Zap in DAMM V2", () => {
 
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
-      const { instructions, addressLookupTableAccounts } =
+      const zapInAmount = 1000000000n;
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Direct(
           svm,
-          user.publicKey,
+          user,
           inputTokenMint,
           pool,
           positionNftMint,
           zapInAmount,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
   });
 
   // Token A alone goes into a pool that holds both tokens, so the zap in swaps part of it through
   // the pool. The pool is small enough for that swap to move its price.
   describe("zap in bounds", () => {
-    const zapInAmount = new BN("1000000000");
-    let pool: PublicKey;
-    let position: PublicKey;
-    let positionNftMint: PublicKey;
+    const zapInAmount = 1000000000n;
+    let pool: Address;
+    let position: Address;
+    let positionNftMint: Address;
 
     beforeEach(async () => {
       pool = await createDammV2Pool({
@@ -764,11 +788,14 @@ describe("Zap in DAMM V2", () => {
 
     function zapIn(
       maxSqrtPriceChangeBps: number,
-      bounds?: { maxSqrtPricePostSwapChangeBps?: number; minLiquidity?: BN },
+      bounds?: {
+        maxSqrtPricePostSwapChangeBps?: number;
+        minLiquidity?: bigint;
+      },
     ) {
       return zapInDammV2Direct(
         svm,
-        user.publicKey,
+        user,
         tokenAMint,
         pool,
         positionNftMint,
@@ -781,20 +808,21 @@ describe("Zap in DAMM V2", () => {
     // The pool price has not moved when the zap in makes its first deposit, so a bound of 0 holds
     // there and only the bound after the swap decides.
     it("bounds the price after the swap with maxSqrtPricePostSwapChangeBps, which defaults to maxSqrtPriceChangeBps", async () => {
-      expectAnchorError(
+      await expectAnchorError(
         svm,
         (await zapIn(0)).instructions,
-        [user],
+        user,
         "ExceededSlippage",
       );
 
       const { instructions } = await zapIn(0, {
         maxSqrtPricePostSwapChangeBps: 1000,
       });
-      sendInstructions(svm, instructions, [user]);
+      await sendInstructions(svm, instructions, user);
 
-      expect(getDammV2Position(svm, position).unlockedLiquidity.gtn(0)).to.be
-        .true;
+      expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(
+        true,
+      );
     });
 
     it("fails below minLiquidity", async () => {
@@ -805,11 +833,11 @@ describe("Zap in DAMM V2", () => {
         position,
         tokenAVault,
         tokenBVault,
-        getAssociatedTokenAddressSync(tokenAMint, user.publicKey),
-        getAssociatedTokenAddressSync(tokenBMint, user.publicKey),
-      ].map((address) => svm.getAccount(toAddress(address)));
+        await getAssociatedTokenAddress(tokenAMint, user.address),
+        await getAssociatedTokenAddress(tokenBMint, user.address),
+      ].map((address) => svm.getAccount(address));
 
-      sendInstructions(svm, (await zapIn(1000)).instructions, [user]);
+      await sendInstructions(svm, (await zapIn(1000)).instructions, user);
       const liquidity = getDammV2Position(svm, position).unlockedLiquidity;
 
       for (const account of accounts) {
@@ -819,26 +847,27 @@ describe("Zap in DAMM V2", () => {
       }
       svm.expireBlockhash();
 
-      expectAnchorError(
+      await expectAnchorError(
         svm,
-        (await zapIn(1000, { minLiquidity: liquidity.addn(1) })).instructions,
-        [user],
+        (await zapIn(1000, { minLiquidity: liquidity + 1n })).instructions,
+        user,
         "InsufficientLiquidity",
       );
 
       const { instructions } = await zapIn(1000, { minLiquidity: liquidity });
-      sendInstructions(svm, instructions, [user]);
+      await sendInstructions(svm, instructions, user);
 
-      expect(getDammV2Position(svm, position).unlockedLiquidity.eq(liquidity))
-        .to.be.true;
+      expect(
+        getDammV2Position(svm, position).unlockedLiquidity === liquidity,
+      ).toBe(true);
     });
   });
 
   describe("zap in indirect", () => {
     it("zap in indirect - tokenC into tokenA-tokenB pool (proportional split)", async () => {
-      const tokenCMint = createToken(svm, admin, admin.publicKey, null);
-      mintToken(svm, admin, tokenCMint, admin, admin.publicKey);
-      mintToken(svm, admin, tokenCMint, admin, user.publicKey);
+      const tokenCMint = await createToken(svm, admin, admin.address, null);
+      await mintToken(svm, admin, tokenCMint, admin, admin.address);
+      await mintToken(svm, admin, tokenCMint, admin, user.address);
 
       const swapPoolA = await createDammV2Pool({
         svm,
@@ -866,45 +895,41 @@ describe("Zap in DAMM V2", () => {
       const poolState = getDammV2Pool(svm, pool);
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
+      const zapInAmount = 1000000000n;
 
-      const oneToken = new BN("1000000000");
-      const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+      const oneToken = 1000000000n;
+      const cpAmm = new CpAmm(createSvmRpc(svm));
       const quoteA = cpAmm.getQuote({
         inAmount: oneToken,
         inputTokenMint: tokenCMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPoolA) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPoolA),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
       const quoteB = cpAmm.getQuote({
         inAmount: oneToken,
         inputTokenMint: tokenCMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPoolB) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPoolB),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
 
-      restoreJupiterFetch = mockJupiterFetch(svm, user.publicKey, tokenCMint, [
+      restoreJupiterFetch = mockJupiterFetch(svm, user.address, tokenCMint, [
         {
           outputMint: poolState.tokenAMint,
           swapPool: swapPoolA,
-          outAmount: quoteA.swapOutAmount
-            .mul(new BN("2000000000"))
-            .div(oneToken),
+          outAmount: (quoteA.swapOutAmount * 2000000000n) / oneToken,
         },
         {
           outputMint: poolState.tokenBMint,
           swapPool: swapPoolB,
-          outAmount: quoteB.swapOutAmount
-            .mul(new BN("2000000000"))
-            .div(oneToken),
+          outAmount: (quoteB.swapOutAmount * 2000000000n) / oneToken,
         },
       ]).restore;
 
@@ -915,7 +940,7 @@ describe("Zap in DAMM V2", () => {
           swapPool: swapPoolA,
           outAmount: quoteA.swapOutAmount,
         },
-        user.publicKey,
+        user.address,
         tokenCMint,
         oneToken,
         quoteA.swapOutAmount,
@@ -927,16 +952,16 @@ describe("Zap in DAMM V2", () => {
           swapPool: swapPoolB,
           outAmount: quoteB.swapOutAmount,
         },
-        user.publicKey,
+        user.address,
         tokenCMint,
         oneToken,
         quoteB.swapOutAmount,
       );
 
-      const { instructions, addressLookupTableAccounts } =
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Indirect(
           svm,
-          user.publicKey,
+          user,
           tokenCMint,
           pool,
           positionNftMint,
@@ -945,17 +970,22 @@ describe("Zap in DAMM V2", () => {
           jupiterQuoteToB,
         );
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
     });
 
     it("zap in indirect - tokenC into single-sided tokenA pool", async () => {
-      const tokenCMint = createToken(svm, admin, admin.publicKey, null);
-      mintToken(svm, admin, tokenCMint, admin, admin.publicKey);
-      mintToken(svm, admin, tokenCMint, admin, user.publicKey);
+      const tokenCMint = await createToken(svm, admin, admin.address, null);
+      await mintToken(svm, admin, tokenCMint, admin, admin.address);
+      await mintToken(svm, admin, tokenCMint, admin, user.address);
 
       const swapPool = await createDammV2Pool({
         svm,
@@ -971,30 +1001,30 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MIN_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenB.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenB).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
+      const zapInAmount = 1000000000n;
 
-      const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+      const cpAmm = new CpAmm(createSvmRpc(svm));
       const swapQuote = cpAmm.getQuote({
         inAmount: zapInAmount,
         inputTokenMint: tokenCMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPool) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPool),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
       const estimatedOut = swapQuote.swapOutAmount;
 
-      restoreJupiterFetch = mockJupiterFetch(svm, user.publicKey, tokenCMint, [
+      restoreJupiterFetch = mockJupiterFetch(svm, user.address, tokenCMint, [
         {
           outputMint: poolState.tokenAMint,
           swapPool,
@@ -1009,16 +1039,16 @@ describe("Zap in DAMM V2", () => {
           swapPool,
           outAmount: estimatedOut,
         },
-        user.publicKey,
+        user.address,
         tokenCMint,
-        new BN("1000000000"),
+        1000000000n,
         estimatedOut,
       );
 
-      const { instructions, addressLookupTableAccounts } =
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Indirect(
           svm,
-          user.publicKey,
+          user,
           tokenCMint,
           pool,
           positionNftMint,
@@ -1027,23 +1057,28 @@ describe("Zap in DAMM V2", () => {
           null,
         );
 
-      const pre = snapshotUserBalances(svm, pool, user.publicKey);
+      const pre = await snapshotUserBalances(svm, pool, user.address);
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const post = snapshotUserBalances(svm, pool, user.publicKey);
+      const post = await snapshotUserBalances(svm, pool, user.address);
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
 
-      expect(post.tokenB.eq(pre.tokenB)).to.be.true;
+      expect(post.tokenB === pre.tokenB).toBe(true);
     });
 
     it("zap in indirect - tokenC into single-sided tokenB pool", async () => {
-      const tokenCMint = createToken(svm, admin, admin.publicKey, null);
-      mintToken(svm, admin, tokenCMint, admin, admin.publicKey);
-      mintToken(svm, admin, tokenCMint, admin, user.publicKey);
+      const tokenCMint = await createToken(svm, admin, admin.address, null);
+      await mintToken(svm, admin, tokenCMint, admin, admin.address);
+      await mintToken(svm, admin, tokenCMint, admin, user.address);
 
       const swapPool = await createDammV2Pool({
         svm,
@@ -1059,30 +1094,30 @@ describe("Zap in DAMM V2", () => {
         tokenAMint,
         tokenBMint,
         sqrtPrice: SQRT_MAX_PRICE,
-        liquidity: new BN("1844674407370955161600"),
+        liquidity: 1844674407370955161600n,
       });
 
-      expect(poolBalances(svm, pool).tokenA.isZero()).to.be.true;
+      expect(poolBalances(svm, pool).tokenA).toBe(0n);
 
       const poolState = getDammV2Pool(svm, pool);
       const { positionNftMint } = await createPosition(svm, user, pool);
 
-      const zapInAmount = new BN("1000000000");
+      const zapInAmount = 1000000000n;
 
-      const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+      const cpAmm = new CpAmm(createSvmRpc(svm));
       const swapQuote = cpAmm.getQuote({
         inAmount: zapInAmount,
         inputTokenMint: tokenCMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPool) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPool),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
       const estimatedOut = swapQuote.swapOutAmount;
 
-      restoreJupiterFetch = mockJupiterFetch(svm, user.publicKey, tokenCMint, [
+      restoreJupiterFetch = mockJupiterFetch(svm, user.address, tokenCMint, [
         {
           outputMint: poolState.tokenBMint,
           swapPool,
@@ -1097,16 +1132,16 @@ describe("Zap in DAMM V2", () => {
           swapPool,
           outAmount: estimatedOut,
         },
-        user.publicKey,
+        user.address,
         tokenCMint,
-        new BN("1000000000"),
+        1000000000n,
         estimatedOut,
       );
 
-      const { instructions, addressLookupTableAccounts } =
+      const { instructions, addressesByLookupTableAddress } =
         await zapInDammV2Indirect(
           svm,
-          user.publicKey,
+          user,
           tokenCMint,
           pool,
           positionNftMint,
@@ -1115,17 +1150,22 @@ describe("Zap in DAMM V2", () => {
           jupiterQuoteToB,
         );
 
-      const pre = snapshotUserBalances(svm, pool, user.publicKey);
+      const pre = await snapshotUserBalances(svm, pool, user.address);
 
-      sendV0Instructions(svm, instructions, addressLookupTableAccounts, [user]);
+      await sendV0Instructions(
+        svm,
+        instructions,
+        addressesByLookupTableAddress,
+        user,
+      );
 
-      const post = snapshotUserBalances(svm, pool, user.publicKey);
+      const post = await snapshotUserBalances(svm, pool, user.address);
 
-      const position = derivePositionAddress(positionNftMint);
+      const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
-      expect(positionState.unlockedLiquidity.gt(new BN(0))).to.be.true;
+      expect(positionState.unlockedLiquidity > 0n).toBe(true);
 
-      expect(post.tokenA.eq(pre.tokenA)).to.be.true;
+      expect(post.tokenA === pre.tokenA).toBe(true);
     });
   });
 });

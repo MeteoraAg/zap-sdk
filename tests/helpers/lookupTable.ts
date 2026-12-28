@@ -1,20 +1,31 @@
+import {
+  address,
+  getAddressEncoder,
+  getArrayEncoder,
+  getU32Encoder,
+  getU64Encoder,
+  lamports,
+  type Address,
+} from "@solana/kit";
 import { LiteSVM } from "litesvm";
-import { lamports } from "@solana/kit";
-import { AddressLookupTableProgram, PublicKey } from "@solana/web3.js";
 
-import { toAddress } from "./svm";
-
-const LOOKUP_TABLE_META_SIZE = 56;
+export const ADDRESS_LOOKUP_TABLE_PROGRAM_ADDRESS = address(
+  "AddressLookupTab1e1111111111111111111111111",
+);
+export const LOOKUP_TABLE_META_SIZE = 56;
 const LOOKUP_TABLE_TYPE_INDEX = 1;
 const U64_MAX = BigInt("0xffffffffffffffff");
 
-// Serializes an active lookup table without an authority, in the layout `AddressLookupTableAccount.deserialize` reads.
-function serializeLookupTable(addresses: PublicKey[]): Buffer {
-  const data = Buffer.alloc(LOOKUP_TABLE_META_SIZE + addresses.length * 32);
-  data.writeUInt32LE(LOOKUP_TABLE_TYPE_INDEX, 0);
-  data.writeBigUInt64LE(U64_MAX, 4);
-  addresses.forEach((address, i) =>
-    address.toBuffer().copy(data, LOOKUP_TABLE_META_SIZE + i * 32),
+// Serializes an active lookup table without an authority, in the layout the address lookup table program reads.
+function serializeLookupTable(addresses: Address[]): Uint8Array {
+  const data = new Uint8Array(LOOKUP_TABLE_META_SIZE + addresses.length * 32);
+  data.set(getU32Encoder().encode(LOOKUP_TABLE_TYPE_INDEX));
+  data.set(getU64Encoder().encode(U64_MAX), 4);
+  data.set(
+    getArrayEncoder(getAddressEncoder(), { size: "remainder" }).encode(
+      addresses,
+    ),
+    LOOKUP_TABLE_META_SIZE,
   );
   return data;
 }
@@ -23,19 +34,19 @@ function serializeLookupTable(addresses: PublicKey[]): Buffer {
 // because a table's addresses only resolve in slots after `lastExtendedSlot` (0 here).
 export function setLookupTable(
   svm: LiteSVM,
-  key: PublicKey,
-  addresses: PublicKey[],
+  key: Address,
+  addresses: Address[],
 ): void {
   const data = serializeLookupTable(addresses);
   svm.setAccount({
-    address: toAddress(key),
+    address: key,
     data,
     executable: false,
     lamports: lamports(svm.minimumBalanceForRentExemption(BigInt(data.length))),
-    programAddress: toAddress(AddressLookupTableProgram.programId),
+    programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM_ADDRESS,
     space: BigInt(data.length),
   });
-  if (svm.getClock().slot === BigInt(0)) {
-    svm.warpToSlot(BigInt(1));
+  if (svm.getClock().slot === 0n) {
+    svm.warpToSlot(1n);
   }
 }

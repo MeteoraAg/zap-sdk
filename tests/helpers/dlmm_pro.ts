@@ -1,59 +1,63 @@
+import {
+  generateKeyPairSigner,
+  lamports,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { LiteSVM } from "litesvm";
-import { lamports } from "@solana/kit";
-import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
-import BN from "bn.js";
 import {
   ActivationType,
   BaseFeeMode,
   CollectFeeMode,
   DecodedPosition,
   DlmmProClient,
+  DLMM_PRO_PROGRAM_ADDRESS,
   OperatorPermission,
   Pool,
   TickRange,
+  deriveEventAuthority,
   deriveOperator,
   derivePosition,
   deriveStaticConfig,
   encodeFixedBaseFeeData,
   getAmountsFromLiquidity,
+  getCreateStaticConfigInstructionAsync,
+  getOperatorEncoder,
 } from "@meteora-ag/dlmm-pro-sdk";
 
-import { DLMM_PRO_PROGRAM_ID } from "../../src/constants";
-import {
-  createLiteSvmConnection,
-  signAndSendTransaction,
-  toAddress,
-} from "./svm";
+import { createSvmRpc } from "./rpc";
+import { signAndSendTransaction } from "./svm";
 
 export const DLMM_PRO_TICK_SPACING = 1;
 // Price 1, so the pool starts at tick 0.
-export const DLMM_PRO_INIT_SQRT_PRICE = new BN(1).shln(64);
+export const DLMM_PRO_INIT_SQRT_PRICE = 1n << 64n;
 export const DLMM_PRO_SEED_TICK_RANGE: TickRange = {
   tickLowerId: -128,
   tickUpperId: 128,
 };
 // Admin seeds the pool with far more than the user deposits or swaps, so a swap of the user's
 // whole position stays inside the seeded range.
-export const DLMM_PRO_SEED_LIQUIDITY = new BN("10000000000000000");
-export const DLMM_PRO_LIQUIDITY = new BN("10000000000000");
+export const DLMM_PRO_SEED_LIQUIDITY = 10000000000000000n;
+export const DLMM_PRO_LIQUIDITY = 10000000000000n;
 
-const U64_MAX = new BN("18446744073709551615");
-const STATIC_CONFIG_INDEX = new BN(0);
+const U64_MAX = 18446744073709551615n;
+const STATIC_CONFIG_INDEX = 0n;
 const BASE_FEE_NUMERATOR = 1_000_000; // 10 bps
 
 export function createDlmmProClient(svm: LiteSVM): DlmmProClient {
-  return new DlmmProClient(createLiteSvmConnection(svm));
+  return new DlmmProClient(createSvmRpc(svm));
 }
 
-export function getDlmmProPool(svm: LiteSVM, pool: PublicKey): Promise<Pool> {
+export function getDlmmProPool(svm: LiteSVM, pool: Address): Promise<Pool> {
   return createDlmmProClient(svm).state.fetchPool(pool);
 }
 
 export function getDlmmProOutputMint(
   poolState: Pool,
-  inputTokenMint: PublicKey,
-): PublicKey {
-  return poolState.tokenXMint.equals(inputTokenMint)
+  inputTokenMint: Address,
+): Address {
+  return poolState.tokenXMint === inputTokenMint
     ? poolState.tokenYMint
     : poolState.tokenXMint;
 }
@@ -61,11 +65,11 @@ export function getDlmmProOutputMint(
 // The ranges of a position, in the order they were opened.
 export async function getDlmmProPositionRanges(
   svm: LiteSVM,
-  nftMint: PublicKey,
+  nftMint: Address,
 ): Promise<DecodedPosition[]> {
   const { positions } = await createDlmmProClient(
     svm,
-  ).state.fetchPositionArrayWithPositions(derivePosition(nftMint), {
+  ).state.fetchPositionArrayWithPositions(await derivePosition(nftMint), {
     withReward: false,
   });
   return positions;
@@ -75,41 +79,47 @@ export async function getDlmmProPositionRanges(
 // SVM.
 async function setDlmmProOperator(
   svm: LiteSVM,
-  client: DlmmProClient,
-  whitelistedAddress: PublicKey,
+  whitelistedAddress: Address,
   permissions: OperatorPermission[],
 ): Promise<void> {
-  const data = await client.program.coder.accounts.encode("operator", {
+  const data = getOperatorEncoder().encode({
     whitelistedAddress,
     permission: permissions.reduce(
-      (bitmask, permission) => bitmask.or(new BN(1).shln(permission)),
-      new BN(0),
+      (bitmask, permission) => bitmask | (1n << BigInt(permission)),
+      0n,
     ),
   });
   svm.setAccount({
-    address: toAddress(deriveOperator(whitelistedAddress)),
+    address: await deriveOperator(whitelistedAddress),
     data,
     executable: false,
     lamports: lamports(svm.minimumBalanceForRentExemption(BigInt(data.length))),
-    programAddress: toAddress(DLMM_PRO_PROGRAM_ID),
+    programAddress: DLMM_PRO_PROGRAM_ADDRESS,
     space: BigInt(data.length),
   });
 }
 
 export async function createDlmmProPool(
   svm: LiteSVM,
-  creator: Keypair,
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-): Promise<PublicKey> {
+  creator: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+): Promise<Address> {
   const client = createDlmmProClient(svm);
-  await setDlmmProOperator(svm, client, creator.publicKey, [
+  await setDlmmProOperator(svm, creator.address, [
     OperatorPermission.CreateConfigKey,
   ]);
 
-  const config = deriveStaticConfig(STATIC_CONFIG_INDEX);
-  const createConfigTx = await client.program.methods
-    .createStaticConfig(STATIC_CONFIG_INDEX, {
+  const config = await deriveStaticConfig(STATIC_CONFIG_INDEX);
+  const createConfigIx = await getCreateStaticConfigInstructionAsync({
+    config,
+    operator: await deriveOperator(creator.address),
+    signer: creator,
+    payer: creator,
+    eventAuthority: await deriveEventAuthority(),
+    program: DLMM_PRO_PROGRAM_ADDRESS,
+    index: STATIC_CONFIG_INDEX,
+    configParameters: {
       poolFees: {
         baseFeeParameter: {
           baseFeeMode: BaseFeeMode.Fixed,
@@ -122,25 +132,20 @@ export async function createDlmmProPool(
       activationType: ActivationType.Timestamp,
       extensions: 0,
       poolCreatorAuthority: null,
-    })
-    .accountsPartial({
-      config,
-      operator: deriveOperator(creator.publicKey),
-      signer: creator.publicKey,
-      payer: creator.publicKey,
-    })
-    .transaction();
-  signAndSendTransaction(svm, createConfigTx, [creator]);
-
-  const { tx, pool } = await client.pool.initializePoolWithStaticConfig({
-    config,
-    tokenXMint,
-    tokenYMint,
-    creator: creator.publicKey,
-    payer: creator.publicKey,
-    initialSqrtPrice: DLMM_PRO_INIT_SQRT_PRICE,
+    },
   });
-  signAndSendTransaction(svm, tx, [creator]);
+  await signAndSendTransaction(svm, [createConfigIx], creator);
+
+  const { instructions, pool } =
+    await client.pool.initializePoolWithStaticConfig({
+      config,
+      tokenXMint,
+      tokenYMint,
+      creator: creator.address,
+      payer: creator,
+      initialSqrtPrice: DLMM_PRO_INIT_SQRT_PRICE,
+    });
+  await signAndSendTransaction(svm, instructions, creator);
 
   return pool;
 }
@@ -149,30 +154,30 @@ export async function createDlmmProPool(
 // pool needs an amount the owner holds.
 export async function openDlmmProPositionAndAddLiquidity(
   svm: LiteSVM,
-  owner: Keypair,
-  pool: PublicKey,
+  owner: KeyPairSigner,
+  pool: Address,
   tickRange: TickRange,
-  liquidity: BN,
-  maxAmountY: BN = U64_MAX,
-): Promise<PublicKey> {
+  liquidity: bigint,
+  maxAmountY: bigint = U64_MAX,
+): Promise<Address> {
   const client = createDlmmProClient(svm);
   const { tokenXMint, tokenYMint } = await client.state.fetchPool(pool);
-  const nftMint = Keypair.generate();
+  const nftMint = await generateKeyPairSigner();
 
-  const { tx: openPositionTx } = await client.position.openPosition({
+  const { instructions: openPositionIxs } = await client.position.openPosition({
     pool,
-    owner: owner.publicKey,
-    payer: owner.publicKey,
-    nftMint: nftMint.publicKey,
+    owner: owner.address,
+    payer: owner,
+    nftMint,
     tickRanges: [tickRange],
   });
-  signAndSendTransaction(svm, openPositionTx, [owner, nftMint]);
+  await signAndSendTransaction(svm, openPositionIxs, owner);
 
-  const { tx: addLiquidityTx } = await client.position.addLiquidity({
+  const { instructions: addLiquidityIxs } = await client.position.addLiquidity({
     pool,
-    nftMint: nftMint.publicKey,
-    owner: owner.publicKey,
-    signer: owner.publicKey,
+    nftMint: nftMint.address,
+    owner: owner.address,
+    signer: owner,
     tokenXMint,
     tokenYMint,
     tickRanges: [tickRange],
@@ -180,22 +185,22 @@ export async function openDlmmProPositionAndAddLiquidity(
       maxAmountX: U64_MAX,
       maxAmountY,
       expectedLayoutVersion: null,
-      bitmap: new BN(1),
+      bitmap: 1n,
       liquidities: [liquidity],
     },
   });
-  signAndSendTransaction(svm, addLiquidityTx, [owner]);
+  await signAndSendTransaction(svm, addLiquidityIxs, owner);
 
-  return nftMint.publicKey;
+  return nftMint.address;
 }
 
 // Create a pool and seed it with admin liquidity so a later swap has something to trade against.
 export async function createSeededDlmmProPool(
   svm: LiteSVM,
-  admin: Keypair,
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-): Promise<PublicKey> {
+  admin: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+): Promise<Address> {
   const pool = await createDlmmProPool(svm, admin, tokenXMint, tokenYMint);
   await openDlmmProPositionAndAddLiquidity(
     svm,
@@ -207,20 +212,20 @@ export async function createSeededDlmmProPool(
   return pool;
 }
 
-// Seed a pool, add liquidity for `user`, and build (but not send) the remove-liquidity tx,
-// returning the amounts of `inputTokenMint` and of the other token it withdraws.
+// Seed a pool, add liquidity for `user`, and build (but not send) the remove-liquidity instructions,
+// returning the amounts of `inputTokenMint` and of the other token they withdraw.
 export async function setupDlmmProPoolAndRemoveLiquidity(
   svm: LiteSVM,
-  admin: Keypair,
-  user: Keypair,
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-  inputTokenMint: PublicKey,
+  admin: KeyPairSigner,
+  user: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+  inputTokenMint: Address,
 ): Promise<{
-  pool: PublicKey;
-  removeLiquidityTx: Transaction;
-  estimatedAmountIn: BN;
-  estimatedAmountOut: BN;
+  pool: Address;
+  removeLiquidityIxs: Instruction[];
+  estimatedAmountIn: bigint;
+  estimatedAmountOut: bigint;
 }> {
   const pool = await createSeededDlmmProPool(
     svm,
@@ -238,35 +243,35 @@ export async function setupDlmmProPoolAndRemoveLiquidity(
 
   const client = createDlmmProClient(svm);
   const poolState = await client.state.fetchPool(pool);
-  const { tx: removeLiquidityTx } = await client.position.removeLiquidity({
-    pool,
-    nftMint,
-    owner: user.publicKey,
-    signer: user.publicKey,
-    tokenXMint,
-    tokenYMint,
-    tickRanges: [DLMM_PRO_SEED_TICK_RANGE],
-    parameters: {
-      minAmountX: new BN(0),
-      minAmountY: new BN(0),
-      expectedLayoutVersion: null,
-      bitmap: new BN(1),
-      liquidities: [DLMM_PRO_LIQUIDITY],
-    },
-  });
+  const { instructions: removeLiquidityIxs } =
+    await client.position.removeLiquidity({
+      pool,
+      nftMint,
+      owner: user.address,
+      signer: user,
+      tokenXMint,
+      tokenYMint,
+      tickRanges: [DLMM_PRO_SEED_TICK_RANGE],
+      parameters: {
+        minAmountX: 0n,
+        minAmountY: 0n,
+        expectedLayoutVersion: null,
+        bitmap: 1n,
+        liquidities: [DLMM_PRO_LIQUIDITY],
+      },
+    });
 
   const { amountX, amountY } = getAmountsFromLiquidity({
     tickCurrentId: poolState.tickCurrentId,
     currentSqrtPrice: poolState.sqrtPrice,
-    liquidity: DLMM_PRO_LIQUIDITY.neg(),
+    liquidity: -DLMM_PRO_LIQUIDITY,
     ...DLMM_PRO_SEED_TICK_RANGE,
   });
 
-  const [estimatedAmountIn, estimatedAmountOut] = poolState.tokenXMint.equals(
-    inputTokenMint,
-  )
-    ? [amountX, amountY]
-    : [amountY, amountX];
+  const [estimatedAmountIn, estimatedAmountOut] =
+    poolState.tokenXMint === inputTokenMint
+      ? [amountX, amountY]
+      : [amountY, amountX];
 
-  return { pool, removeLiquidityTx, estimatedAmountIn, estimatedAmountOut };
+  return { pool, removeLiquidityIxs, estimatedAmountIn, estimatedAmountOut };
 }

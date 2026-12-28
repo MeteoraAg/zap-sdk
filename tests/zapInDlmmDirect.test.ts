@@ -1,16 +1,15 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
-import BN from "bn.js";
-import { expect } from "chai";
 
+import { type Address, type KeyPairSigner } from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
   startSvm,
   generateKpAndFund,
   sendInstructions,
   sendV0Instructions,
-  createLiteSvmConnection,
+  createSvmRpc,
   createToken,
   mintToken,
   getTokenBalance,
@@ -23,6 +22,7 @@ import {
   zapInDlmmDirect,
   mockJupiterFetch,
   SQRT_PRICE_50A_50B,
+  getAssociatedTokenAddress,
 } from "./helpers";
 import {
   DlmmDirectSwapQuoteRoute,
@@ -33,26 +33,24 @@ import {
 type TokenSide = "X" | "Y";
 
 interface UserBalances {
-  tokenX: BN;
-  tokenY: BN;
+  tokenX: bigint;
+  tokenY: bigint;
 }
 
-function snapshotUserBalances(
+async function snapshotUserBalances(
   svm: LiteSVM,
-  lbPair: PublicKey,
-  user: PublicKey,
-): UserBalances {
+  lbPair: Address,
+  user: Address,
+): Promise<UserBalances> {
   const lbPairState = getLbPair(svm, lbPair);
-  const userTokenX = getAssociatedTokenAddressSync(
+  const userTokenX = await getAssociatedTokenAddress(
     lbPairState.tokenXMint,
     user,
-    true,
     getTokenProgram(svm, lbPairState.tokenXMint),
   );
-  const userTokenY = getAssociatedTokenAddressSync(
+  const userTokenY = await getAssociatedTokenAddress(
     lbPairState.tokenYMint,
     user,
-    true,
     getTokenProgram(svm, lbPairState.tokenYMint),
   );
   return {
@@ -61,20 +59,20 @@ function snapshotUserBalances(
   };
 }
 
-function balanceOf(balances: UserBalances, side: TokenSide): BN {
+function balanceOf(balances: UserBalances, side: TokenSide): bigint {
   return side === "X" ? balances.tokenX : balances.tokenY;
 }
 
 describe("Zap in DLMM direct", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenXMint: PublicKey;
-  let tokenYMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
+  let tokenYMint: Address;
   let restoreJupiterFetch: (() => void) | null = null;
 
   const binDelta = 34;
-  const zapInAmount = new BN("1000000000");
+  const zapInAmount = 1000000000n;
 
   afterEach(() => {
     if (restoreJupiterFetch) {
@@ -83,22 +81,22 @@ describe("Zap in DLMM direct", () => {
     }
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenXMint = createToken(svm, admin, admin.publicKey, null);
-    tokenYMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenXMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, admin.publicKey);
+    tokenXMint = await createToken(svm, admin, admin.address, null);
+    tokenYMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenXMint, admin, admin.address);
+    await mintToken(svm, admin, tokenYMint, admin, admin.address);
 
-    mintToken(svm, admin, tokenXMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, user.publicKey);
+    await mintToken(svm, admin, tokenXMint, admin, user.address);
+    await mintToken(svm, admin, tokenYMint, admin, user.address);
   });
 
-  function mintOf(side: TokenSide): PublicKey {
+  function mintOf(side: TokenSide): Address {
     return side === "X" ? tokenXMint : tokenYMint;
   }
 
@@ -110,13 +108,13 @@ describe("Zap in DLMM direct", () => {
   function mockJupiterLosing(inputSide: TokenSide) {
     restoreJupiterFetch = mockJupiterFetch(
       svm,
-      user.publicKey,
+      user.address,
       mintOf(inputSide),
       [
         {
           outputMint: mintOf(otherSide(inputSide)),
-          swapPool: PublicKey.default,
-          outAmount: new BN(1),
+          swapPool: SYSTEM_PROGRAM_ADDRESS,
+          outAmount: 1n,
         },
       ],
     ).restore;
@@ -135,65 +133,59 @@ describe("Zap in DLMM direct", () => {
       sqrtPrice: SQRT_PRICE_50A_50B,
     });
 
-    const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+    const cpAmm = new CpAmm(createSvmRpc(svm));
     const quote = cpAmm.getQuote({
       inAmount: zapInAmount,
       inputTokenMint,
-      slippage: 0.5,
-      poolState: getDammV2Pool(svm, swapPool) as any,
-      currentTime: Number(svm.getClock().unixTimestamp),
-      currentSlot: Number(svm.getClock().slot),
+      slippage: 50,
+      poolState: getDammV2Pool(svm, swapPool),
+      currentTime: svm.getClock().unixTimestamp,
+      currentSlot: svm.getClock().slot,
       tokenADecimal: 9,
       tokenBDecimal: 9,
     });
 
-    restoreJupiterFetch = mockJupiterFetch(
-      svm,
-      user.publicKey,
-      inputTokenMint,
-      [
-        {
-          outputMint: outputTokenMint,
-          swapPool,
-          outAmount: quote.swapOutAmount.mul(new BN(2)),
-        },
-      ],
-    ).restore;
+    restoreJupiterFetch = mockJupiterFetch(svm, user.address, inputTokenMint, [
+      {
+        outputMint: outputTokenMint,
+        swapPool,
+        outAmount: quote.swapOutAmount * 2n,
+      },
+    ]).restore;
   }
 
   // Send the zap-in instructions packed into as few v0 transactions as fit, each with the maximum
   // compute limit. `legacy` sends legacy transactions instead, without the lookup tables.
-  function sendZapIn(
+  async function sendZapIn(
     result: {
-      position: Keypair;
+      position: KeyPairSigner;
     } & ZapInstructionsResponse,
     { legacy = false }: { legacy?: boolean } = {},
   ) {
-    const signers = [user, result.position];
     if (legacy) {
-      sendInstructions(svm, result.instructions, signers, 1_400_000);
+      await sendInstructions(svm, result.instructions, user, 1_400_000);
     } else {
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        signers,
+        result.addressesByLookupTableAddress,
+        user,
         1_400_000,
       );
     }
   }
 
   async function expectPosition(
-    lbPair: PublicKey,
-    position: PublicKey,
+    lbPair: Address,
+    position: Address,
     range: { minDeltaId: number; maxDeltaId: number },
   ) {
     const { activeId } = getLbPair(svm, lbPair);
     const { positionData } = await getDlmmPosition(svm, lbPair, position);
 
-    expect(positionData.owner.equals(user.publicKey)).to.be.true;
-    expect(positionData.lowerBinId).to.equal(activeId + range.minDeltaId);
-    expect(positionData.upperBinId).to.equal(activeId + range.maxDeltaId);
+    expect(positionData.owner).toBe(user.address);
+    expect(positionData.lowerBinId).toBe(activeId + range.minDeltaId);
+    expect(positionData.upperBinId).toBe(activeId + range.maxDeltaId);
     return positionData;
   }
 
@@ -212,7 +204,7 @@ describe("Zap in DLMM direct", () => {
 
     const result = await zapInDlmmDirect(
       svm,
-      user.publicKey,
+      user,
       mintOf(inputSide),
       lbPair,
       zapInAmount,
@@ -220,21 +212,18 @@ describe("Zap in DLMM direct", () => {
     );
 
     // Direct route: the pre-swap is a DLMM swap on the pool itself, not a Jupiter route.
-    expect(result.estimate.result.quote?.route).to.equal(
+    expect(result.estimate.result.quote?.route).toBe(
       DlmmDirectSwapQuoteRoute.Dlmm,
     );
 
-    sendZapIn(result, { legacy });
+    await sendZapIn(result, { legacy });
 
-    const positionData = await expectPosition(
-      lbPair,
-      result.position.publicKey,
-      { minDeltaId: -binDelta, maxDeltaId: binDelta },
-    );
-    expect(positionData.totalXAmountExcludeTransferFee.gt(new BN(0))).to.be
-      .true;
-    expect(positionData.totalYAmountExcludeTransferFee.gt(new BN(0))).to.be
-      .true;
+    const positionData = await expectPosition(lbPair, result.position.address, {
+      minDeltaId: -binDelta,
+      maxDeltaId: binDelta,
+    });
+    expect(positionData.totalXAmountExcludeTransferFee > 0n).toBe(true);
+    expect(positionData.totalYAmountExcludeTransferFee > 0n).toBe(true);
   }
 
   for (const inputSide of ["X", "Y"] as const) {
@@ -257,8 +246,8 @@ describe("Zap in DLMM direct", () => {
     const other = otherSide(side);
 
     async function expectSingleSidedPosition(
-      lbPair: PublicKey,
-      position: PublicKey,
+      lbPair: Address,
+      position: Address,
     ) {
       const positionData = await expectPosition(lbPair, position, range);
       const deposited =
@@ -269,8 +258,8 @@ describe("Zap in DLMM direct", () => {
         side === "X"
           ? positionData.totalYAmountExcludeTransferFee
           : positionData.totalXAmountExcludeTransferFee;
-      expect(deposited.gt(new BN(0))).to.be.true;
-      expect(deposited.gt(rest)).to.be.true;
+      expect(deposited > 0n).toBe(true);
+      expect(deposited > rest).toBe(true);
     }
 
     it(`zap in direct - token${side} into single-sided token${side} position`, async () => {
@@ -282,27 +271,27 @@ describe("Zap in DLMM direct", () => {
       );
       mockJupiterLosing(side);
 
-      const pre = snapshotUserBalances(svm, lbPair, user.publicKey);
+      const pre = await snapshotUserBalances(svm, lbPair, user.address);
 
       const result = await zapInDlmmDirect(
         svm,
-        user.publicKey,
+        user,
         mintOf(side),
         lbPair,
         zapInAmount,
         { binDelta, singleSided },
       );
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
       // The other token is untouched and at most the input amount is deposited.
-      const post = snapshotUserBalances(svm, lbPair, user.publicKey);
-      expect(balanceOf(post, other).eq(balanceOf(pre, other))).to.be.true;
-      const spent = balanceOf(pre, side).sub(balanceOf(post, side));
-      expect(spent.gt(new BN(0))).to.be.true;
-      expect(spent.lte(zapInAmount)).to.be.true;
+      const post = await snapshotUserBalances(svm, lbPair, user.address);
+      expect(balanceOf(post, other) === balanceOf(pre, other)).toBe(true);
+      const spent = balanceOf(pre, side) - balanceOf(post, side);
+      expect(spent > 0n).toBe(true);
+      expect(spent <= zapInAmount).toBe(true);
 
-      await expectSingleSidedPosition(lbPair, result.position.publicKey);
+      await expectSingleSidedPosition(lbPair, result.position.address);
     });
 
     it(`zap in direct - token${other} into single-sided token${side} position (cross-side via Jupiter)`, async () => {
@@ -314,30 +303,30 @@ describe("Zap in DLMM direct", () => {
       );
       await mockJupiterWinning(other);
 
-      const pre = snapshotUserBalances(svm, lbPair, user.publicKey);
+      const pre = await snapshotUserBalances(svm, lbPair, user.address);
 
       const result = await zapInDlmmDirect(
         svm,
-        user.publicKey,
+        user,
         mintOf(other),
         lbPair,
         zapInAmount,
         { binDelta, singleSided },
       );
 
-      expect(result.estimate.result.quote?.route).to.equal(
+      expect(result.estimate.result.quote?.route).toBe(
         DlmmDirectSwapQuoteRoute.Jupiter,
       );
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
       // The whole input is swapped exact-in and none of it is deposited directly.
-      const post = snapshotUserBalances(svm, lbPair, user.publicKey);
-      expect(
-        balanceOf(pre, other).sub(balanceOf(post, other)).toString(),
-      ).to.equal(zapInAmount.toString());
+      const post = await snapshotUserBalances(svm, lbPair, user.address);
+      expect((balanceOf(pre, other) - balanceOf(post, other)).toString()).toBe(
+        zapInAmount.toString(),
+      );
 
-      await expectSingleSidedPosition(lbPair, result.position.publicKey);
+      await expectSingleSidedPosition(lbPair, result.position.address);
     });
 
     it(`zap in direct - token${other} into single-sided token${side} position (cross-side via DLMM fallback)`, async () => {
@@ -349,30 +338,30 @@ describe("Zap in DLMM direct", () => {
       );
       mockJupiterLosing(other);
 
-      const pre = snapshotUserBalances(svm, lbPair, user.publicKey);
+      const pre = await snapshotUserBalances(svm, lbPair, user.address);
 
       const result = await zapInDlmmDirect(
         svm,
-        user.publicKey,
+        user,
         mintOf(other),
         lbPair,
         zapInAmount,
         { binDelta, singleSided },
       );
 
-      expect(result.estimate.result.quote?.route).to.equal(
+      expect(result.estimate.result.quote?.route).toBe(
         DlmmDirectSwapQuoteRoute.Dlmm,
       );
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
       // The whole input is swapped exact-in and none of it is deposited directly.
-      const post = snapshotUserBalances(svm, lbPair, user.publicKey);
-      expect(
-        balanceOf(pre, other).sub(balanceOf(post, other)).toString(),
-      ).to.equal(zapInAmount.toString());
+      const post = await snapshotUserBalances(svm, lbPair, user.address);
+      expect((balanceOf(pre, other) - balanceOf(post, other)).toString()).toBe(
+        zapInAmount.toString(),
+      );
 
-      await expectSingleSidedPosition(lbPair, result.position.publicKey);
+      await expectSingleSidedPosition(lbPair, result.position.address);
     });
   }
 });

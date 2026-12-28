@@ -1,3 +1,4 @@
+export * from "./rpc";
 export * from "./svm";
 export * from "./token";
 export * from "./zap";

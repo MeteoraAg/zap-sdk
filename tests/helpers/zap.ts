@@ -1,6 +1,9 @@
-import { BN } from "@anchor-lang/core";
+import {
+  generateKeyPairSigner,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { StrategyType } from "@meteora-ag/dlmm";
 
@@ -12,10 +15,9 @@ import {
   estimateDlmmProIndirectSwap,
   estimateDlmmRebalanceSwap,
 } from "../../src/helpers";
-import { toAddressLookupTableAccounts } from "../../src/helpers/jupiter";
 import {
   AMOUNT_IN_JUP_V6_REVERSE_OFFSET,
-  JUP_V6_PROGRAM_ID,
+  JUP_V6_PROGRAM_ADDRESS,
 } from "../../src/constants";
 import {
   DlmmDirectRebalanceEstimate,
@@ -30,15 +32,18 @@ import {
   RebalanceDlmmPositionResponse,
   ZapConfig,
   ZapInstructionsResponse,
-} from "../../src/types";
+} from "../../src";
 import { getDammV2OutputMint, getDammV2Pool } from "./damm_v2";
 import { getDlmmOutputMint, getLbPair } from "./dlmm";
 import { getDlmmProOutputMint, getDlmmProPool } from "./dlmm_pro";
-import { getTokenBalance, getTokenProgram } from "./token";
-import { TOKEN_DECIMALS } from "./token";
-import { createLiteSvmConnection } from "./svm";
+import {
+  getAssociatedTokenAddress,
+  getTokenBalance,
+  getTokenProgram,
+  TOKEN_DECIMALS,
+} from "./token";
+import { createSvmRpc } from "./rpc";
 import { setLookupTable } from "./lookupTable";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
   encodeJupRouteData,
   getDammV2SwapLeg,
@@ -49,21 +54,21 @@ import {
 
 function getDammV2Quote(
   svm: LiteSVM,
-  pool: PublicKey,
-  inputTokenMint: PublicKey,
-  amountIn: BN,
+  pool: Address,
+  inputTokenMint: Address,
+  amountIn: bigint,
 ) {
   const poolState = getDammV2Pool(svm, pool);
-  const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+  const cpAmm = new CpAmm(createSvmRpc(svm));
 
   try {
     return cpAmm.getQuote({
       inAmount: amountIn,
       inputTokenMint,
-      slippage: 0.5,
-      poolState: poolState as any,
-      currentTime: Number(svm.getClock().unixTimestamp),
-      currentSlot: Number(svm.getClock().slot),
+      slippage: 50,
+      poolState,
+      currentTime: svm.getClock().unixTimestamp,
+      currentSlot: svm.getClock().slot,
       tokenADecimal: TOKEN_DECIMALS,
       tokenBDecimal: TOKEN_DECIMALS,
     });
@@ -75,12 +80,12 @@ function getDammV2Quote(
 
 export async function zapOutDammV2(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  pool: Address,
+  amountIn: bigint,
 ): Promise<ZapInstructionsResponse> {
-  const zap = new Zap(createLiteSvmConnection(svm));
+  const zap = new Zap(createSvmRpc(svm));
   const poolState = getDammV2Pool(svm, pool);
   const outputTokenMint = getDammV2OutputMint(poolState, inputTokenMint);
 
@@ -97,7 +102,7 @@ export async function zapOutDammV2(
     inputTokenProgram,
     outputTokenProgram,
     amountIn,
-    minimumSwapAmountOut: quote?.minSwapOutAmount ?? new BN(0),
+    minimumSwapAmountOut: quote?.minSwapOutAmount ?? 0n,
     maxSwapAmount: amountIn,
     percentageToZapOut: 100,
   });
@@ -105,15 +110,18 @@ export async function zapOutDammV2(
 
 export async function zapInDammV2Direct(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
-  positionNftMint: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  pool: Address,
+  positionNftMint: Address,
+  amountIn: bigint,
   maxSlippageBps: number = 1000,
-  bounds: { maxSqrtPricePostSwapChangeBps?: number; minLiquidity?: BN } = {},
+  bounds: {
+    maxSqrtPricePostSwapChangeBps?: number;
+    minLiquidity?: bigint;
+  } = {},
 ): Promise<ZapInstructionsResponse> {
-  const zap = new Zap(createLiteSvmConnection(svm));
+  const zap = new Zap(createSvmRpc(svm));
 
   const dammV2Quote = getDammV2Quote(svm, pool, inputTokenMint, amountIn);
 
@@ -137,16 +145,16 @@ export async function zapInDammV2Direct(
 
 export async function zapInDammV2Indirect(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
-  positionNftMint: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  pool: Address,
+  positionNftMint: Address,
+  amountIn: bigint,
   jupiterQuoteToA: JupiterQuoteResponse | null,
   jupiterQuoteToB: JupiterQuoteResponse | null,
   maxSlippageBps: number = 5000,
 ): Promise<ZapInstructionsResponse> {
-  const zap = new Zap(createLiteSvmConnection(svm));
+  const zap = new Zap(createSvmRpc(svm));
 
   const params = await zap.getZapInDammV2IndirectPoolParams({
     user,
@@ -172,9 +180,9 @@ export async function zapInDammV2Indirect(
 // jup v6 aggregator with route_plan that swaps through DAMM V2 pool
 export async function zapOutJupV6ThroughDammv2(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
+  user: Address,
+  inputTokenMint: Address,
+  pool: Address,
 ): Promise<ZapInstructionsResponse> {
   const poolState = getDammV2Pool(svm, pool);
   const outputTokenMint = getDammV2OutputMint(poolState, inputTokenMint);
@@ -198,9 +206,9 @@ export async function zapOutJupV6ThroughDammv2(
 // jup v6 aggregator with route_plan that swaps through DLMM pool
 export async function zapOutJupV6ThroughDlmm(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  lbPair: PublicKey,
+  user: Address,
+  inputTokenMint: Address,
+  lbPair: Address,
 ): Promise<ZapInstructionsResponse> {
   const lbPairState = getLbPair(svm, lbPair);
   const outputTokenMint = getDlmmOutputMint(lbPairState, inputTokenMint);
@@ -225,36 +233,34 @@ export async function zapOutJupV6ThroughDlmm(
 // Hand-built Jupiter v6 `route` instruction with a single swap leg, wrapped in the zap program's zapOut.
 async function zapOutJupV6(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  outputTokenMint: PublicKey,
+  user: Address,
+  inputTokenMint: Address,
+  outputTokenMint: Address,
   getSwapLeg: (
-    userTokenInAccount: PublicKey,
-    userTokenOutAccount: PublicKey,
+    userTokenInAccount: Address,
+    userTokenOutAccount: Address,
   ) => JupiterSwapLeg | Promise<JupiterSwapLeg>,
 ): Promise<ZapInstructionsResponse> {
-  const zap = new Zap(createLiteSvmConnection(svm));
+  const zap = new Zap(createSvmRpc(svm));
 
   const inputTokenProgram = getTokenProgram(svm, inputTokenMint);
   const outputTokenProgram = getTokenProgram(svm, outputTokenMint);
 
-  const userTokenInAccount = getAssociatedTokenAddressSync(
+  const userTokenInAccount = await getAssociatedTokenAddress(
     inputTokenMint,
     user,
-    true,
     inputTokenProgram,
   );
-  const userTokenOutAccount = getAssociatedTokenAddressSync(
+  const userTokenOutAccount = await getAssociatedTokenAddress(
     outputTokenMint,
     user,
-    true,
     outputTokenProgram,
   );
 
   const preUserTokenBalance = getTokenBalance(svm, userTokenInAccount);
 
   const leg = await getSwapLeg(userTokenInAccount, userTokenOutAccount);
-  const remainingAccounts = getJupRemainingAccounts(
+  const remainingAccounts = await getJupRemainingAccounts(
     user,
     userTokenInAccount,
     userTokenOutAccount,
@@ -263,7 +269,7 @@ async function zapOutJupV6(
   );
 
   // amount_in is the placeholder right after the route plan; the zap program splices the real amount in.
-  const payloadData = encodeJupRouteData(new BN(0), leg.swapEnum);
+  const payloadData = encodeJupRouteData(0n, leg.swapEnum);
 
   const { instructions } = await zap.zapOut({
     userTokenInAccount,
@@ -271,37 +277,35 @@ async function zapOutJupV6(
       percentage: 100,
       offsetAmountIn: payloadData.length - AMOUNT_IN_JUP_V6_REVERSE_OFFSET,
       preUserTokenBalance,
-      maxSwapAmount: new BN("1000000000000"),
+      maxSwapAmount: 1_000_000_000_000n,
       payloadData,
     },
     remainingAccounts,
-    ammProgram: JUP_V6_PROGRAM_ID,
+    ammProgram: JUP_V6_PROGRAM_ADDRESS,
     preInstructions: [],
     postInstructions: [],
   });
 
   // `zapOut` returns no lookup tables, so put the Jupiter accounts in one, as a client holding
   // Jupiter's tables would.
-  const lookupTable = Keypair.generate().publicKey;
-  const addresses = remainingAccounts.map((account) => account.pubkey);
+  const lookupTable = (await generateKeyPairSigner()).address;
+  const addresses = remainingAccounts.map((account) => account.address);
   setLookupTable(svm, lookupTable, addresses);
 
   return {
     instructions,
-    addressLookupTableAccounts: toAddressLookupTableAccounts({
-      [lookupTable.toBase58()]: addresses.map((address) => address.toBase58()),
-    }),
+    addressesByLookupTableAddress: { [lookupTable]: addresses },
   };
 }
 
 export async function zapOutDlmm(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  lbPair: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  lbPair: Address,
+  amountIn: bigint,
 ): Promise<ZapInstructionsResponse> {
-  const zap = new Zap(createLiteSvmConnection(svm));
+  const zap = new Zap(createSvmRpc(svm));
   const lbPairState = getLbPair(svm, lbPair);
   const outputTokenMint = getDlmmOutputMint(lbPairState, inputTokenMint);
 
@@ -313,7 +317,7 @@ export async function zapOutDlmm(
     inputTokenProgram: getTokenProgram(svm, inputTokenMint),
     outputTokenProgram: getTokenProgram(svm, outputTokenMint),
     amountIn,
-    minimumSwapAmountOut: new BN(0),
+    minimumSwapAmountOut: 0n,
     maxSwapAmount: amountIn,
     percentageToZapOut: 100,
   });
@@ -351,28 +355,28 @@ function getZapInDlmmRange(options: ZapInDlmmOptions): {
 // fresh position. The input token must be token X or token Y of the pool.
 export async function zapInDlmmDirect(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  lbPair: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  lbPair: Address,
+  amountIn: bigint,
   options: ZapInDlmmOptions = {},
 ): Promise<
   {
-    position: Keypair;
+    position: KeyPairSigner;
     estimate: DlmmDirectSwapEstimate;
   } & ZapInstructionsResponse
 > {
-  const connection = createLiteSvmConnection(svm);
-  const zap = new Zap(connection);
+  const rpc = createSvmRpc(svm);
+  const zap = new Zap(rpc);
   const { minDeltaId, maxDeltaId, favorXInActiveId } =
     getZapInDlmmRange(options);
 
   const estimate = await estimateDlmmDirectSwap({
-    user,
+    user: user.address,
     amountIn,
     inputTokenMint,
     lbPair,
-    connection,
+    rpc,
     swapSlippageBps: 150,
     minDeltaId,
     maxDeltaId,
@@ -390,10 +394,10 @@ export async function zapInDlmmDirect(
     ...estimate.context,
   });
 
-  const position = Keypair.generate();
+  const position = await generateKeyPairSigner();
   const result = await zap.buildZapInDlmmTransaction({
     ...params,
-    position: position.publicKey,
+    position,
   });
 
   return { position, estimate, ...result };
@@ -403,29 +407,29 @@ export async function zapInDlmmDirect(
 // needed side(s) are bought through Jupiter.
 export async function zapInDlmmIndirect(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  lbPair: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  lbPair: Address,
+  amountIn: bigint,
   options: ZapInDlmmOptions = {},
   config: ZapConfig = {},
 ): Promise<
   {
-    position: Keypair;
+    position: KeyPairSigner;
     estimate: DlmmIndirectSwapEstimate;
   } & ZapInstructionsResponse
 > {
-  const connection = createLiteSvmConnection(svm);
-  const zap = new Zap(connection, config);
+  const rpc = createSvmRpc(svm);
+  const zap = new Zap(rpc, config);
   const { minDeltaId, maxDeltaId, favorXInActiveId } =
     getZapInDlmmRange(options);
 
   const estimate = await estimateDlmmIndirectSwap({
-    user,
+    user: user.address,
     amountIn,
     inputTokenMint,
     lbPair,
-    connection,
+    rpc,
     swapSlippageBps: 150,
     minDeltaId,
     maxDeltaId,
@@ -444,10 +448,10 @@ export async function zapInDlmmIndirect(
     ...estimate.context,
   });
 
-  const position = Keypair.generate();
+  const position = await generateKeyPairSigner();
   const result = await zap.buildZapInDlmmTransaction({
     ...params,
-    position: position.publicKey,
+    position,
   });
 
   return { position, estimate, ...result };
@@ -457,21 +461,21 @@ export async function zapInDlmmIndirect(
 // position `binDelta` bins either side of the current active bin.
 export async function rebalanceDlmmPosition(
   svm: LiteSVM,
-  user: PublicKey,
-  lbPair: PublicKey,
-  position: PublicKey,
+  user: KeyPairSigner,
+  lbPair: Address,
+  position: Address,
   binDelta: number = 34,
 ): Promise<
   RebalanceDlmmPositionResponse & { estimate: DlmmDirectRebalanceEstimate }
 > {
-  const connection = createLiteSvmConnection(svm);
-  const zap = new Zap(connection);
+  const rpc = createSvmRpc(svm);
+  const zap = new Zap(rpc);
 
   const estimate = await estimateDlmmRebalanceSwap({
-    user,
+    user: user.address,
     lbPair,
     position,
-    connection,
+    rpc,
     swapSlippageBps: 150,
     minDeltaId: -binDelta,
     maxDeltaId: binDelta,
@@ -492,12 +496,12 @@ export async function rebalanceDlmmPosition(
 
 export async function zapOutDlmmPro(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  pool: Address,
+  amountIn: bigint,
 ): Promise<ZapInstructionsResponse> {
-  const zap = new Zap(createLiteSvmConnection(svm));
+  const zap = new Zap(createSvmRpc(svm));
   const poolState = await getDlmmProPool(svm, pool);
   const outputTokenMint = getDlmmProOutputMint(poolState, inputTokenMint);
 
@@ -509,7 +513,7 @@ export async function zapOutDlmmPro(
     inputTokenProgram: getTokenProgram(svm, inputTokenMint),
     outputTokenProgram: getTokenProgram(svm, outputTokenMint),
     amountIn,
-    minimumSwapAmountOut: new BN(0),
+    minimumSwapAmountOut: 0n,
     maxSwapAmount: amountIn,
     percentageToZapOut: 100,
   });
@@ -517,7 +521,7 @@ export async function zapOutDlmmPro(
 
 export type ZapInDlmmProOptions = {
   // Multiplier slippage bound from the estimate. No bound when omitted.
-  getMinMultiplier?: (estimatedMultiplier: BN) => BN;
+  getMinMultiplier?: (estimatedMultiplier: bigint) => bigint;
   leftover?: DlmmProLeftoverParameters;
 };
 
@@ -527,27 +531,27 @@ const ZAP_IN_DLMM_PRO_MAX_TICK_SLIPPAGE = 10;
 // position. The input token must be token X or token Y of the pool.
 export async function zapInDlmmProDirect(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  pool: Address,
+  amountIn: bigint,
   ranges: DlmmProPositionRangeParameters[],
   options: ZapInDlmmProOptions = {},
 ): Promise<
   {
-    nftMint: Keypair;
+    nftMint: KeyPairSigner;
     estimate: DlmmProDirectSwapEstimate;
   } & ZapInstructionsResponse
 > {
-  const connection = createLiteSvmConnection(svm);
-  const zap = new Zap(connection);
+  const rpc = createSvmRpc(svm);
+  const zap = new Zap(rpc);
 
   const estimate = await estimateDlmmProDirectSwap({
-    user,
+    user: user.address,
     amountIn,
     inputTokenMint,
     pool,
-    connection,
+    rpc,
     swapSlippageBps: 150,
     ranges,
     jupiterQuoteOptions: { maxAccounts: 50 },
@@ -563,10 +567,10 @@ export async function zapInDlmmProDirect(
     ...estimate.context,
   });
 
-  const nftMint = Keypair.generate();
+  const nftMint = await generateKeyPairSigner();
   const result = await zap.buildZapInDlmmProTransaction({
     ...params,
-    nftMint: nftMint.publicKey,
+    nftMint,
   });
 
   return { nftMint, estimate, ...result };
@@ -576,27 +580,27 @@ export async function zapInDlmmProDirect(
 // needed side(s) are bought through Jupiter.
 export async function zapInDlmmProIndirect(
   svm: LiteSVM,
-  user: PublicKey,
-  inputTokenMint: PublicKey,
-  pool: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  inputTokenMint: Address,
+  pool: Address,
+  amountIn: bigint,
   ranges: DlmmProPositionRangeParameters[],
   options: ZapInDlmmProOptions = {},
 ): Promise<
   {
-    nftMint: Keypair;
+    nftMint: KeyPairSigner;
     estimate: DlmmProIndirectSwapEstimate;
   } & ZapInstructionsResponse
 > {
-  const connection = createLiteSvmConnection(svm);
-  const zap = new Zap(connection);
+  const rpc = createSvmRpc(svm);
+  const zap = new Zap(rpc);
 
   const estimate = await estimateDlmmProIndirectSwap({
-    user,
+    user: user.address,
     amountIn,
     inputTokenMint,
     pool,
-    connection,
+    rpc,
     swapSlippageBps: 150,
     ranges,
     jupiterQuoteOptions: { maxAccounts: 50 },
@@ -612,10 +616,10 @@ export async function zapInDlmmProIndirect(
     ...estimate.context,
   });
 
-  const nftMint = Keypair.generate();
+  const nftMint = await generateKeyPairSigner();
   const result = await zap.buildZapInDlmmProTransaction({
     ...params,
-    nftMint: nftMint.publicKey,
+    nftMint,
   });
 
   return { nftMint, estimate, ...result };

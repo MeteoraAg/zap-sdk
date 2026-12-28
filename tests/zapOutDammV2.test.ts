@@ -1,7 +1,6 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { type Address, type KeyPairSigner } from "@solana/kit";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import { expect } from "chai";
 
 import {
   startSvm,
@@ -15,7 +14,7 @@ import {
   setupPoolAndRemoveLiquidity,
   zapOutDammV2,
   zapOutJupV6ThroughDammv2,
-  createLiteSvmConnection,
+  createSvmRpc,
   mockJupiterFetch,
   JUPITER_API_VERSION_CASES,
 } from "./helpers";
@@ -29,10 +28,10 @@ import { DEFAULT_JUPITER_API_VERSION } from "../src/constants";
 
 describe("Zap out DAMM V2", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenAMint: PublicKey;
-  let tokenBMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenAMint: Address;
+  let tokenBMint: Address;
   let restoreJupiterFetch: (() => void) | null = null;
 
   afterEach(() => {
@@ -42,19 +41,19 @@ describe("Zap out DAMM V2", () => {
     }
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenAMint = createToken(svm, admin, admin.publicKey, null);
-    tokenBMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenAMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenBMint, admin, admin.publicKey);
+    tokenAMint = await createToken(svm, admin, admin.address, null);
+    tokenBMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenAMint, admin, admin.address);
+    await mintToken(svm, admin, tokenBMint, admin, admin.address);
 
-    mintToken(svm, admin, tokenAMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenBMint, admin, user.publicKey);
+    await mintToken(svm, admin, tokenAMint, admin, user.address);
+    await mintToken(svm, admin, tokenBMint, admin, user.address);
   });
 
   // Zaps out the removed liquidity through the DAMM V2 pool, sends the instructions as
@@ -66,7 +65,7 @@ describe("Zap out DAMM V2", () => {
     const inputTokenMint = direction === "a->b" ? tokenAMint : tokenBMint;
     const {
       pool,
-      removeLiquidityTx,
+      removeLiquidityIx,
       userTokenInAccount,
       userTokenOutAccount,
       preUserTokenInBalance,
@@ -83,32 +82,29 @@ describe("Zap out DAMM V2", () => {
 
     const zapOutTx = await zapOutDammV2(
       svm,
-      user.publicKey,
+      user,
       inputTokenMint,
       pool,
       estimatedAmountIn,
     );
 
-    const instructions = [
-      ...removeLiquidityTx.instructions,
-      ...zapOutTx.instructions,
-    ];
+    const instructions = [removeLiquidityIx, ...zapOutTx.instructions];
     if (transactionType === "legacy") {
-      sendInstructions(svm, instructions, [user]);
+      await sendInstructions(svm, instructions, user);
     } else {
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         instructions,
-        zapOutTx.addressLookupTableAccounts,
-        [user],
+        zapOutTx.addressesByLookupTableAddress,
+        user,
       );
     }
 
     const postUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
     const postUserTokenOutBalance = getTokenBalance(svm, userTokenOutAccount);
 
-    expect(postUserTokenOutBalance.gt(preUserTokenOutBalance)).to.be.true;
-    expect(postUserTokenInBalance.toString()).to.equal(
+    expect(postUserTokenOutBalance > preUserTokenOutBalance).toBe(true);
+    expect(postUserTokenInBalance.toString()).toBe(
       preUserTokenInBalance.toString(),
     );
   }
@@ -127,7 +123,7 @@ describe("Zap out DAMM V2", () => {
       const inputTokenMint = direction === "a->b" ? tokenAMint : tokenBMint;
       const {
         pool,
-        removeLiquidityTx,
+        removeLiquidityIx,
         userTokenInAccount,
         userTokenOutAccount,
         preUserTokenInBalance,
@@ -143,26 +139,23 @@ describe("Zap out DAMM V2", () => {
 
       const zapOutTx = await zapOutJupV6ThroughDammv2(
         svm,
-        user.publicKey,
+        user.address,
         inputTokenMint,
         pool,
       );
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
-
-        [...removeLiquidityTx.instructions, ...zapOutTx.instructions],
-
-        zapOutTx.addressLookupTableAccounts,
-
-        [user],
+        [removeLiquidityIx, ...zapOutTx.instructions],
+        zapOutTx.addressesByLookupTableAddress,
+        user,
       );
 
       const postUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
       const postUserTokenOutBalance = getTokenBalance(svm, userTokenOutAccount);
 
-      expect(postUserTokenOutBalance.gt(preUserTokenOutBalance)).to.be.true;
-      expect(postUserTokenInBalance.toString()).to.equal(
+      expect(postUserTokenOutBalance > preUserTokenOutBalance).toBe(true);
+      expect(postUserTokenInBalance.toString()).toBe(
         preUserTokenInBalance.toString(),
       );
     });
@@ -179,7 +172,7 @@ describe("Zap out DAMM V2", () => {
       const outputTokenMint = direction === "a->b" ? tokenBMint : tokenAMint;
       const {
         pool,
-        removeLiquidityTx,
+        removeLiquidityIx,
         userTokenInAccount,
         userTokenOutAccount,
         preUserTokenInBalance,
@@ -196,13 +189,13 @@ describe("Zap out DAMM V2", () => {
 
       restoreJupiterFetch = mockJupiterFetch(
         svm,
-        user.publicKey,
+        user.address,
         inputTokenMint,
         [
           {
             outputMint: outputTokenMint,
             swapPool: pool,
-            outAmount: new BN(1),
+            outAmount: 1n,
           },
         ],
       ).restore;
@@ -211,13 +204,13 @@ describe("Zap out DAMM V2", () => {
         inputMint: inputTokenMint,
         outputMint: outputTokenMint,
         amount: estimatedAmountIn,
-        user: user.publicKey,
+        user: user.address,
         queryParams: { maxAccounts: 50, slippageBps: 50 },
       });
-      expect(quoteResponse).to.not.be.null;
+      expect(quoteResponse).not.toBeNull();
 
       const swapInstructionResponse = await getJupiterSwapInstruction(
-        user.publicKey,
+        user.address,
         quoteResponse!,
       );
 
@@ -225,40 +218,37 @@ describe("Zap out DAMM V2", () => {
         swapInstructionResponse.swapInstruction.data,
         "base64",
       );
-      expect([...data.subarray(0, 8)]).to.deep.equal(discriminator);
+      expect([...data.subarray(0, 8)]).toEqual(discriminator);
       expect(
         getJupiterInstructionLayout(data).amountInOffset(data.length),
-      ).to.equal(amountInOffset(data.length));
+      ).toBe(amountInOffset(data.length));
 
-      const zap = new Zap(createLiteSvmConnection(svm));
+      const zap = new Zap(createSvmRpc(svm));
       const zapOutTx = await zap.zapOutThroughJupiter({
-        user: user.publicKey,
+        user,
         inputMint: inputTokenMint,
         outputMint: outputTokenMint,
         inputTokenProgram: getTokenProgram(svm, inputTokenMint),
         outputTokenProgram: getTokenProgram(svm, outputTokenMint),
         jupiterSwapResponse: swapInstructionResponse,
-        maxSwapAmount: new BN("1000000000000"),
+        maxSwapAmount: 1000000000000n,
         percentageToZapOut: 100,
       });
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
-
-        [...removeLiquidityTx.instructions, ...zapOutTx.instructions],
-
-        zapOutTx.addressLookupTableAccounts,
-
-        [user],
+        [removeLiquidityIx, ...zapOutTx.instructions],
+        zapOutTx.addressesByLookupTableAddress,
+        user,
       );
 
       const postUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
       const postUserTokenOutBalance = getTokenBalance(svm, userTokenOutAccount);
 
-      expect(postUserTokenOutBalance.gt(preUserTokenOutBalance)).to.be.true;
+      expect(postUserTokenOutBalance > preUserTokenOutBalance).toBe(true);
       // 100% of the removed input token is swapped, so the input balance must end exactly where it started.
       // A wrong amount_in offset makes the program splice into the wrong bytes and swap a different amount.
-      expect(postUserTokenInBalance.toString()).to.equal(
+      expect(postUserTokenInBalance.toString()).toBe(
         preUserTokenInBalance.toString(),
       );
     });

@@ -1,33 +1,38 @@
+import { describe, it, expect, beforeEach } from "vitest";
 import { LiteSVM } from "litesvm";
-import { lamports } from "@solana/kit";
 import {
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  Transaction,
-} from "@solana/web3.js";
-import { getAssociatedTokenAddressSync, NATIVE_MINT } from "@solana/spl-token";
-import { IdlEvents } from "@anchor-lang/core";
+  containsBytes,
+  generateKeyPairSigner,
+  getBase64Encoder,
+  lamports,
+  none,
+  some,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
 import { deriveLimitOrder, findNftAccount } from "@meteora-ag/dlmm-pro-sdk";
-import BN from "bn.js";
-import { expect } from "chai";
 
 import { Zap } from "../src/zap";
-import { Zap as ZapTypes } from "../src/idl/zap/idl";
-import { OpenDlmmProCrossedLimitOrderParams } from "../src/types";
+import {
+  CrossedLimitOrderStatus,
+  getEvtDlmmProCrossedLimitOrderEventDecoder,
+  getEvtDlmmProCrossedLimitOrderEventDiscriminatorBytes,
+  OpenDlmmProCrossedLimitOrderParams,
+} from "../src";
 import {
   startSvm,
   generateKpAndFund,
   signAndSendTransaction,
   expectAnchorError,
-  createLiteSvmConnection,
-  getAccount,
-  toAddress,
+  createSvmRpc,
+  getAssociatedTokenAddress,
   createToken,
   createNativeMint,
   mintToken,
   getTokenBalance,
   createDlmmProPool,
+  LAMPORTS_PER_SOL,
   createSeededDlmmProPool,
   openDlmmProPositionAndAddLiquidity,
   DLMM_PRO_LIQUIDITY,
@@ -35,8 +40,6 @@ import {
   DLMM_PRO_SEED_TICK_RANGE,
 } from "./helpers";
 
-type CrossedLimitOrderEvent =
-  IdlEvents<ZapTypes>["evtDlmmProCrossedLimitOrder"];
 type OrderParams = Omit<OpenDlmmProCrossedLimitOrderParams, "user" | "nftMint">;
 
 const PROGRAM_DATA_LOG = "Program data: ";
@@ -44,69 +47,67 @@ const PROGRAM_DATA_LOG = "Program data: ";
 describe("Crossed limit order DLMM Pro", () => {
   let svm: LiteSVM;
   let zap: Zap;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenXMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
-    zap = new Zap(createLiteSvmConnection(svm));
+    zap = new Zap(createSvmRpc(svm));
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenXMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenXMint, admin, admin.publicKey);
+    tokenXMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenXMint, admin, admin.address);
   });
 
-  function balance(mint: PublicKey, owner: Keypair): BN {
+  async function balance(mint: Address, owner: KeyPairSigner): Promise<bigint> {
     return getTokenBalance(
       svm,
-      getAssociatedTokenAddressSync(mint, owner.publicKey),
+      await getAssociatedTokenAddress(mint, owner.address),
     );
   }
 
-  async function buildOrder(order: OrderParams, owner: Keypair) {
-    const nftMint = Keypair.generate();
+  async function buildOrder(order: OrderParams, owner: KeyPairSigner) {
+    const nftMint = await generateKeyPairSigner();
     const { instructions } = await zap.openDlmmProCrossedLimitOrder({
       ...order,
-      user: owner.publicKey,
-      nftMint: nftMint.publicKey,
+      user: owner,
+      nftMint,
     });
     return { nftMint, instructions };
   }
 
   // Sends the order in one transaction and returns the event the Zap program emits for it.
-  async function sendOrder(order: OrderParams, owner: Keypair) {
+  async function sendOrder(order: OrderParams, owner: KeyPairSigner) {
     const { nftMint, instructions } = await buildOrder(order, owner);
-    const result = signAndSendTransaction(
-      svm,
-      new Transaction().add(...instructions),
-      [owner, nftMint],
-    );
-    const event = result
+    const result = await signAndSendTransaction(svm, instructions, owner);
+    const discriminator =
+      getEvtDlmmProCrossedLimitOrderEventDiscriminatorBytes();
+    const data = result
       .logs()
       .filter((log) => log.startsWith(PROGRAM_DATA_LOG))
       .map((log) =>
-        zap.zapProgram.coder.events.decode(log.slice(PROGRAM_DATA_LOG.length)),
+        getBase64Encoder().encode(log.slice(PROGRAM_DATA_LOG.length)),
       )
-      .find((event) => event?.name === "evtDlmmProCrossedLimitOrder");
+      .find((data) => containsBytes(data, discriminator, 0));
     return {
-      nftMint: nftMint.publicKey,
-      event: event!.data as CrossedLimitOrderEvent,
+      nftMint: nftMint.address,
+      event: getEvtDlmmProCrossedLimitOrderEventDecoder().decode(data!),
     };
   }
 
   // The pool starts at tick 0, with liquidity from tick -128 to tick 128.
   describe("on a token pool", () => {
-    let tokenYMint: PublicKey;
-    let pool: PublicKey;
+    let tokenYMint: Address;
+    let pool: Address;
 
     beforeEach(async () => {
-      tokenYMint = createToken(svm, admin, admin.publicKey, null);
-      mintToken(svm, admin, tokenYMint, admin, admin.publicKey);
-      mintToken(svm, admin, tokenXMint, admin, user.publicKey);
-      mintToken(svm, admin, tokenYMint, admin, user.publicKey);
+      tokenYMint = await createToken(svm, admin, admin.address, null);
+      await mintToken(svm, admin, tokenYMint, admin, admin.address);
+      await mintToken(svm, admin, tokenXMint, admin, user.address);
+      await mintToken(svm, admin, tokenYMint, admin, user.address);
 
       pool = await createSeededDlmmProPool(svm, admin, tokenXMint, tokenYMint);
     });
@@ -117,59 +118,61 @@ describe("Crossed limit order DLMM Pro", () => {
         const [inputMint, outputMint] = isAskSide
           ? [tokenXMint, tokenYMint]
           : [tokenYMint, tokenXMint];
-        const amount = new BN("10000000000000");
-        const preInput = balance(inputMint, user);
-        const preOutput = balance(outputMint, user);
+        const amount = 10000000000000n;
+        const preInput = await balance(inputMint, user);
+        const preOutput = await balance(outputMint, user);
 
         const { nftMint, event } = await sendOrder(
           { pool, isAskSide, amount, tickId: isAskSide ? -8 : 8 },
           user,
         );
 
-        expect(event.status).to.deep.equal({ orderPlaced: {} });
-        expect(event.filledAmount.gtn(0)).to.be.true;
-        expect(event.filledAmount.add(event.orderAmount).eq(amount)).to.be.true;
-        expect(event.limitOrder?.equals(deriveLimitOrder(nftMint))).to.be.true;
+        expect(event.status).toBe(CrossedLimitOrderStatus.OrderPlaced);
+        expect(event.filledAmount > 0n).toBe(true);
+        expect(event.filledAmount + event.orderAmount === amount).toBe(true);
+        expect(event.limitOrder).toEqual(some(await deriveLimitOrder(nftMint)));
         expect(
-          getTokenBalance(
-            svm,
-            findNftAccount(nftMint, user.publicKey),
-          ).toNumber(),
-        ).to.equal(1);
+          getTokenBalance(svm, await findNftAccount(nftMint, user.address)),
+        ).toBe(1n);
 
-        expect(preInput.sub(balance(inputMint, user)).eq(amount)).to.be.true;
-        expect(balance(outputMint, user).sub(preOutput).eq(event.outputAmount))
-          .to.be.true;
+        expect(preInput - (await balance(inputMint, user)) === amount).toBe(
+          true,
+        );
+        expect(
+          (await balance(outputMint, user)) - preOutput === event.outputAmount,
+        ).toBe(true);
       });
     }
 
     it("ask above the pool tick - places the whole amount without a swap", async () => {
-      const amount = new BN("1000000000");
-      const preY = balance(tokenYMint, user);
+      const amount = 1000000000n;
+      const preY = await balance(tokenYMint, user);
 
       const { event } = await sendOrder(
         { pool, isAskSide: true, amount, tickId: 16 },
         user,
       );
 
-      expect(event.status).to.deep.equal({ orderPlaced: {} });
-      expect(event.filledAmount.isZero()).to.be.true;
-      expect(event.orderAmount.eq(amount)).to.be.true;
-      expect(balance(tokenYMint, user).eq(preY)).to.be.true;
+      expect(event.status).toBe(CrossedLimitOrderStatus.OrderPlaced);
+      expect(event.filledAmount === 0n).toBe(true);
+      expect(event.orderAmount === amount).toBe(true);
+      expect((await balance(tokenYMint, user)) === preY).toBe(true);
     });
 
     it("ask smaller than the liquidity before its tick - fills entirely and places no order", async () => {
-      const amount = new BN("1000000000");
+      const amount = 1000000000n;
 
       const { nftMint, event } = await sendOrder(
         { pool, isAskSide: true, amount, tickId: -100 },
         user,
       );
 
-      expect(event.status).to.deep.equal({ filled: {} });
-      expect(event.filledAmount.eq(amount)).to.be.true;
-      expect(event.limitOrder).to.be.null;
-      expect(getAccount(svm, deriveLimitOrder(nftMint))).to.be.null;
+      expect(event.status).toBe(CrossedLimitOrderStatus.Filled);
+      expect(event.filledAmount === amount).toBe(true);
+      expect(event.limitOrder).toEqual(none());
+      expect(svm.getAccount(await deriveLimitOrder(nftMint)).exists).toBe(
+        false,
+      );
     });
 
     // A swap needs the tick arrays that hold the bounds of the positions it crosses. With a second
@@ -178,7 +181,7 @@ describe("Crossed limit order DLMM Pro", () => {
     describe("bid that crosses ticks in two tick arrays", () => {
       const order = {
         isAskSide: false,
-        amount: new BN("1000000000000000"),
+        amount: 1000000000000000n,
         tickId: 300,
       };
 
@@ -195,48 +198,41 @@ describe("Crossed limit order DLMM Pro", () => {
       it("places the order when the swap gets both tick arrays", async () => {
         const { event } = await sendOrder({ pool, ...order }, user);
 
-        expect(event.status).to.deep.equal({ orderPlaced: {} });
-        expect(event.filledAmount.gtn(0)).to.be.true;
-        expect(event.orderAmount.gtn(0)).to.be.true;
+        expect(event.status).toBe(CrossedLimitOrderStatus.OrderPlaced);
+        expect(event.filledAmount > 0n).toBe(true);
+        expect(event.orderAmount > 0n).toBe(true);
       });
 
       it("fails when the swap gets one tick array and stops short of its tick", async () => {
-        const { nftMint, instructions } = await buildOrder(
+        const { instructions } = await buildOrder(
           { pool, ...order, maxTickArrays: 1 },
           user,
         );
 
-        expectAnchorError(
-          svm,
-          instructions,
-          [user, nftMint],
-          "TickIdNotReached",
-        );
+        await expectAnchorError(svm, instructions, user, "TickIdNotReached");
       });
 
       it("with allowPartialFill, keeps the fill and places no order when the swap stops short of its tick", async () => {
-        const preY = balance(tokenYMint, user);
+        const preY = await balance(tokenYMint, user);
 
         const { event } = await sendOrder(
           { pool, ...order, maxTickArrays: 1, allowPartialFill: true },
           user,
         );
 
-        expect(event.status).to.deep.equal({ tickIdNotReached: {} });
-        expect(event.filledAmount.gtn(0)).to.be.true;
-        expect(event.orderAmount.isZero()).to.be.true;
-        expect(preY.sub(balance(tokenYMint, user)).eq(event.filledAmount)).to.be
-          .true;
+        expect(event.status).toBe(CrossedLimitOrderStatus.TickIdNotReached);
+        expect(event.filledAmount > 0n).toBe(true);
+        expect(event.orderAmount === 0n).toBe(true);
+        expect(
+          preY - (await balance(tokenYMint, user)) === event.filledAmount,
+        ).toBe(true);
       });
     });
   });
 
   it("bid paid in SOL from a wallet that holds only SOL", async () => {
     createNativeMint(svm);
-    svm.airdrop(
-      toAddress(admin.publicKey),
-      lamports(BigInt(1_000 * LAMPORTS_PER_SOL)),
-    );
+    svm.airdrop(admin.address, lamports(1_000n * LAMPORTS_PER_SOL));
     const pool = await createDlmmProPool(svm, admin, tokenXMint, NATIVE_MINT);
     await openDlmmProPositionAndAddLiquidity(
       svm,
@@ -244,30 +240,27 @@ describe("Crossed limit order DLMM Pro", () => {
       pool,
       DLMM_PRO_SEED_TICK_RANGE,
       DLMM_PRO_LIQUIDITY,
-      new BN(100 * LAMPORTS_PER_SOL),
+      100n * LAMPORTS_PER_SOL,
     );
 
-    const amount = new BN(10 * LAMPORTS_PER_SOL);
-    const preLamports = svm.getBalance(toAddress(user.publicKey))!;
+    const amount = 10n * LAMPORTS_PER_SOL;
+    const preLamports = svm.getBalance(user.address)!;
 
     const { event } = await sendOrder(
       { pool, isAskSide: false, amount, tickId: 8 },
       user,
     );
 
-    expect(event.status).to.deep.equal({ orderPlaced: {} });
-    expect(balance(tokenXMint, user).eq(event.outputAmount)).to.be.true;
+    expect(event.status).toBe(CrossedLimitOrderStatus.OrderPlaced);
+    expect((await balance(tokenXMint, user)) === event.outputAmount).toBe(true);
     expect(
-      getAccount(
-        svm,
-        getAssociatedTokenAddressSync(NATIVE_MINT, user.publicKey),
-      ),
-    ).to.be.null;
+      svm.getAccount(await getAssociatedTokenAddress(NATIVE_MINT, user.address))
+        .exists,
+    ).toBe(false);
 
     // The user pays the amount, the rent of the order accounts and the transaction fee.
-    const spent = preLamports - svm.getBalance(toAddress(user.publicKey))!;
-    expect(spent >= BigInt(amount.toString())).to.be.true;
-    expect(spent < BigInt(amount.toString()) + BigInt(LAMPORTS_PER_SOL / 10)).to
-      .be.true;
+    const spent = preLamports - svm.getBalance(user.address)!;
+    expect(spent >= amount).toBe(true);
+    expect(spent < amount + LAMPORTS_PER_SOL / 10n).toBe(true);
   });
 });

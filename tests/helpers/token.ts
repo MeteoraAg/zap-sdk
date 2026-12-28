@@ -1,164 +1,172 @@
+import {
+  generateKeyPairSigner,
+  lamports,
+  none,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { getCreateAccountInstruction } from "@solana-program/system";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenInstruction,
+  getInitializeMint2Instruction,
+  getMintEncoder,
+  getMintSize,
+  getMintToInstruction,
+  getTokenDecoder,
+  getTokenSize,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
 import { LiteSVM } from "litesvm";
-import {
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-} from "@solana/web3.js";
-import {
-  AccountLayout,
-  createAssociatedTokenAccountInstruction,
-  createInitializeMint2Instruction,
-  createMintToInstruction,
-  createSyncNativeInstruction,
-  getAssociatedTokenAddressSync,
-  MINT_SIZE,
-  MintLayout,
-  NATIVE_MINT,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
-import { lamports } from "@solana/kit";
-import { BN } from "@anchor-lang/core";
 
-import { getAccount, signAndSendTransaction, toAddress } from "./svm";
+import { wrapSOLInstruction } from "../../src";
+import { signAndSendTransaction } from "./svm";
 
 export const TOKEN_DECIMALS = 9;
-const RAW_AMOUNT = BigInt(1_000_000_000) * BigInt(10 ** TOKEN_DECIMALS);
+const RAW_AMOUNT = 1_000_000_000n * 10n ** BigInt(TOKEN_DECIMALS);
 
-export function createToken(
+export async function createToken(
   svm: LiteSVM,
-  payer: Keypair,
-  mintAuthority: PublicKey,
-  freezeAuthority: PublicKey | null,
-): PublicKey {
-  const mintKeypair = Keypair.generate();
-  const rent = svm.getRent();
-  const lamports = rent.minimumBalance(BigInt(MINT_SIZE));
+  payer: KeyPairSigner,
+  mintAuthority: Address,
+  freezeAuthority: Address | null,
+): Promise<Address> {
+  const mintKeypair = await generateKeyPairSigner();
+  const space = BigInt(getMintSize());
 
-  const createAccountIx = SystemProgram.createAccount({
-    fromPubkey: payer.publicKey,
-    newAccountPubkey: mintKeypair.publicKey,
-    space: MINT_SIZE,
-    lamports: Number(lamports.toString()),
-    programId: TOKEN_PROGRAM_ID,
+  const createAccountIx = getCreateAccountInstruction({
+    payer,
+    newAccount: mintKeypair,
+    space,
+    lamports: svm.getRent().minimumBalance(space),
+    programAddress: TOKEN_PROGRAM_ADDRESS,
   });
 
-  const initializeMintIx = createInitializeMint2Instruction(
-    mintKeypair.publicKey,
-    TOKEN_DECIMALS,
-    mintAuthority,
-    freezeAuthority,
+  const initializeMintIx = getInitializeMint2Instruction(
+    {
+      mint: mintKeypair.address,
+      decimals: TOKEN_DECIMALS,
+      mintAuthority,
+      freezeAuthority,
+    },
+    { programAddress: TOKEN_PROGRAM_ADDRESS },
   );
 
-  const transaction = new Transaction();
-  transaction.add(createAccountIx, initializeMintIx);
-  signAndSendTransaction(svm, transaction, [payer, mintKeypair]);
+  await signAndSendTransaction(svm, [createAccountIx, initializeMintIx], payer);
 
-  return mintKeypair.publicKey;
+  return mintKeypair.address;
 }
 
-export function mintToken(
-  svm: LiteSVM,
-  payer: Keypair,
-  mint: PublicKey,
-  mintAuthority: Keypair,
-  toWallet: PublicKey,
-  tokenProgram = TOKEN_PROGRAM_ID,
-) {
-  const destination = getOrCreateAta(svm, payer, mint, toWallet, tokenProgram);
+export async function getAssociatedTokenAddress(
+  mint: Address,
+  owner: Address,
+  tokenProgram: Address = TOKEN_PROGRAM_ADDRESS,
+): Promise<Address> {
+  const [ata] = await findAssociatedTokenPda({ mint, owner, tokenProgram });
+  return ata;
+}
 
-  const mintIx = createMintToInstruction(
+export async function mintToken(
+  svm: LiteSVM,
+  payer: KeyPairSigner,
+  mint: Address,
+  mintAuthority: KeyPairSigner,
+  toWallet: Address,
+  tokenProgram: Address = TOKEN_PROGRAM_ADDRESS,
+): Promise<void> {
+  const destination = await getOrCreateAta(
+    svm,
+    payer,
     mint,
-    destination,
-    mintAuthority.publicKey,
-    RAW_AMOUNT,
-    [],
+    toWallet,
     tokenProgram,
   );
 
-  const transaction = new Transaction();
-  transaction.add(mintIx);
-  signAndSendTransaction(svm, transaction, [payer, mintAuthority]);
+  const mintIx = getMintToInstruction(
+    { mint, token: destination, mintAuthority, amount: RAW_AMOUNT },
+    { programAddress: tokenProgram },
+  );
+
+  await signAndSendTransaction(svm, [mintIx], payer);
 }
 
-export function getOrCreateAta(
+export async function getOrCreateAta(
   svm: LiteSVM,
-  payer: Keypair,
-  mint: PublicKey,
-  owner: PublicKey,
-  tokenProgram: PublicKey,
-): PublicKey {
-  const ataKey = getAssociatedTokenAddressSync(mint, owner, true, tokenProgram);
+  payer: KeyPairSigner,
+  mint: Address,
+  owner: Address,
+  tokenProgram: Address,
+): Promise<Address> {
+  const ataKey = await getAssociatedTokenAddress(mint, owner, tokenProgram);
 
-  const account = getAccount(svm, ataKey);
-  if (account === null) {
-    const createAtaIx = createAssociatedTokenAccountInstruction(
-      payer.publicKey,
-      ataKey,
+  if (!svm.getAccount(ataKey).exists) {
+    const createAtaIx = getCreateAssociatedTokenInstruction({
+      payer,
+      ata: ataKey,
       owner,
       mint,
       tokenProgram,
-    );
-    const transaction = new Transaction();
-    transaction.add(createAtaIx);
-    signAndSendTransaction(svm, transaction, [payer]);
+    });
+    await signAndSendTransaction(svm, [createAtaIx], payer);
   }
 
   return ataKey;
 }
 
-export function getTokenBalance(svm: LiteSVM, tokenAccount: PublicKey): BN {
-  const account = getAccount(svm, tokenAccount);
-  if (!account?.data) {
-    return new BN(0);
+export function getTokenBalance(svm: LiteSVM, tokenAccount: Address): bigint {
+  const account = svm.getAccount(tokenAccount);
+  if (!account.exists) {
+    return 0n;
   }
-  return new BN(AccountLayout.decode(account.data).amount.toString());
+  return getTokenDecoder().decode(account.data.subarray(0, getTokenSize()))
+    .amount;
 }
 
-export function getTokenProgram(svm: LiteSVM, tokenMint: PublicKey): PublicKey {
-  return getAccount(svm, tokenMint)!.owner;
+export function getTokenProgram(svm: LiteSVM, tokenMint: Address): Address {
+  const account = svm.getAccount(tokenMint);
+  if (!account.exists) {
+    throw new Error(`Mint account not found: ${tokenMint}`);
+  }
+  return account.programAddress;
 }
 
 // LiteSVM starts without the wrapped SOL mint, so write it in the layout the token program expects.
 export function createNativeMint(svm: LiteSVM): void {
-  const data = Buffer.alloc(MINT_SIZE);
-  MintLayout.encode(
-    {
-      mintAuthorityOption: 0,
-      mintAuthority: PublicKey.default,
-      supply: BigInt(0),
-      decimals: 9,
-      isInitialized: true,
-      freezeAuthorityOption: 0,
-      freezeAuthority: PublicKey.default,
-    },
-    data,
-  );
+  const data = getMintEncoder().encode({
+    mintAuthority: none(),
+    supply: 0n,
+    decimals: 9,
+    isInitialized: true,
+    freezeAuthority: none(),
+    extensions: none(),
+  });
+  const space = BigInt(data.length);
   svm.setAccount({
-    address: toAddress(NATIVE_MINT),
+    address: NATIVE_MINT,
     data,
     executable: false,
-    lamports: lamports(svm.minimumBalanceForRentExemption(BigInt(MINT_SIZE))),
-    programAddress: toAddress(TOKEN_PROGRAM_ID),
-    space: BigInt(MINT_SIZE),
+    lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+    programAddress: TOKEN_PROGRAM_ADDRESS,
+    space,
   });
 }
 
-export function wrapSol(svm: LiteSVM, owner: Keypair, amount: bigint): void {
-  const wrapSolAccount = getOrCreateAta(
+export async function wrapSol(
+  svm: LiteSVM,
+  owner: KeyPairSigner,
+  amount: bigint,
+): Promise<void> {
+  const wrapSolAccount = await getOrCreateAta(
     svm,
     owner,
     NATIVE_MINT,
-    owner.publicKey,
-    TOKEN_PROGRAM_ID,
+    owner.address,
+    TOKEN_PROGRAM_ADDRESS,
   );
-  const transaction = new Transaction().add(
-    SystemProgram.transfer({
-      fromPubkey: owner.publicKey,
-      toPubkey: wrapSolAccount,
-      lamports: amount,
-    }),
-    createSyncNativeInstruction(wrapSolAccount),
+  await signAndSendTransaction(
+    svm,
+    wrapSOLInstruction(owner, wrapSolAccount, amount),
+    owner,
   );
-  signAndSendTransaction(svm, transaction, [owner]);
 }
