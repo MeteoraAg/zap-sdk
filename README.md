@@ -79,6 +79,10 @@ The zap methods return an ordered list of instructions and the address lookup ta
 - Mainnet-beta: zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz
 - Devnet: zapvX9M3uf5pvy4wRPAbQgdQsM1xmuiFnkfHKPvwMiz
 
+## CPI Example
+
+[`examples/cpi`](./examples/cpi) is an Anchor program that calls each user-facing instruction of Zap by CPI.
+
 ## License
 
 This SDK is released under the [MIT License](./LICENSE).
