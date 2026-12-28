@@ -34,7 +34,9 @@ The client passes these after the accounts of the instruction, in this order. Th
 
 `remaining_accounts_info` tells Zap how many hook accounts each token has. Pass no slices for tokens without a transfer hook.
 
-For `zap_out`, `payload_data` is the data of the AMM's swap instruction, and `offset_amount_in` is the position of its amount in, which Zap overwrites. It is 8 for DAMM v2 `swap`, DLMM `swap2` and DLMM Pro `swap`. Zap rejects DAMM v2 `swap2`. The remaining accounts are those of that swap instruction, transfer hook accounts and tick or bin arrays included, with the user marked as a signer.
+With `leftover`, `zap_in_dlmm_pro` also takes the tick arrays of both leftover ranges. When `is_inner_tick_relative` is true, pass every tick array their inner ticks can fall in within `max_tick_slippage`.
+
+For `zap_out`, `payload_data` is the data of the AMM's swap instruction: DAMM v2 `swap`, DLMM `swap2`, DLMM Pro `swap`, or Jupiter v6 `route`, `route_v2`, `shared_accounts_route` or `shared_accounts_route_v2`. Zap rejects any other, such as DAMM v2 `swap2`. It finds and overwrites the amount in itself, and ignores `offset_amount_in`. The remaining accounts are those of that swap instruction, transfer hook accounts and tick or bin arrays included, with the user marked as a signer.
 
 ## Build and Test
 
