@@ -1,11 +1,11 @@
 {
   "name": "@meteora-ag/zap-sdk",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "A Typescript SDK for interacting with the Zap program on Meteora.",
-  "main": "dist/index.js",
-  "module": "dist/index.js",
-  "source": "src/index.ts",
-  "types": "dist/index.d.ts",
+  "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "source": "./src/index.ts",
+  "types": "./dist/index.d.ts",
   "author": "Minh Do <minh@raccoons.dev>, Dann Wee <dann@raccoons.dev>",
   "repository": {
     "type": "git",
@@ -25,45 +25,48 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsup src/index.ts --format esm,cjs --dts",
+    "build": "tsup",
     "clean": "rm -rf dist && rm -rf node_modules",
+    "generate": "node codama.mjs",
     "typecheck": "tsc",
     "format": "prettier --check .",
-    "test": "mocha --import=tsx -t 1000000 'tests/**/*.test.ts'"
+    "test": "vitest run"
   },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.js"
-    }
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "devDependencies": {
-    "@solana/kit": "^8.5.0",
-    "@types/bn.js": "^5.2.0",
-    "@types/chai": "^4.3.20",
-    "@types/invariant": "^2.2.37",
-    "@types/mocha": "^10.0.10",
-    "chai": "^4.5.0",
+    "@codama/nodes-from-anchor": "^1.5.6",
+    "@codama/renderers-js": "^2.9.1",
+    "@solana/kit": "^8.6.0",
+    "@types/node": "^24.13.3",
+    "codama": "^1.11.0",
     "litesvm": "1.6.1",
-    "mocha": "^12.0.3",
     "prettier": "^3.9.10",
     "tsup": "^8.5.1",
-    "tsx": "^4.23.15"
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
   },
   "peerDependencies": {
-    "typescript": "^5"
+    "@solana/kit": "^8.6.0"
   },
   "dependencies": {
-    "@anchor-lang/core": "^1.2.1",
-    "@meteora-ag/cp-amm-sdk": "^1.5.1",
-    "@meteora-ag/dlmm": "^1.9.14",
-    "@meteora-ag/dlmm-pro-sdk": "^0.2.0-rc.0",
-    "@solana/spl-token": "^0.4.15",
-    "@solana/web3.js": "^1.99.0",
-    "bn.js": "^5.2.5",
-    "decimal.js": "^10.6.0",
-    "invariant": "^2.2.4"
+    "@meteora-ag/cp-amm-sdk": "^2.0.1",
+    "@meteora-ag/dlmm": "^2.0.1",
+    "@meteora-ag/dlmm-pro-sdk": "^0.3.1",
+    "@solana-program/system": "^0.16.0",
+    "@solana-program/token-2022": "^0.20.2",
+    "decimal.js": "^10.6.0"
   },
   "packageManager": "pnpm@10.33.1+sha512.05ba3c1d5d1c18f68df06470d74055e62d41fc110a0c660db1b2dfb2785327f04cf0f68345d4609bc52089e7fa0343c31593b2f9594e2c5d5da426230acc9820"
 }
