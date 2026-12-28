@@ -1,6 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
-import { address, type Address, type KeyPairSigner } from "@solana/kit";
+import {
+  address,
+  getAddressEncoder,
+  getProgramDerivedAddress,
+  lamports,
+  type Address,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { MAX_BIN_ARRAY_SIZE } from "@meteora-ag/dlmm";
@@ -31,6 +38,30 @@ const HOOK_PROGRAM_ADDRESS = address(
   "ComputeBudget111111111111111111111111111111",
 );
 
+// The account in which a hook lists the extra accounts it needs, here none.
+async function createExtraAccountMetaList(
+  svm: LiteSVM,
+  mint: Address,
+): Promise<void> {
+  const [metaList] = await getProgramDerivedAddress({
+    programAddress: HOOK_PROGRAM_ADDRESS,
+    seeds: ["extra-account-metas", getAddressEncoder().encode(mint)],
+  });
+  const data = Buffer.alloc(16);
+  // discriminator of the Execute instruction, then the length of the list and its count of 0
+  Buffer.from([105, 37, 101, 197, 75, 251, 102, 26]).copy(data);
+  data.writeUInt32LE(4, 8);
+  const space = BigInt(data.length);
+  svm.setAccount({
+    address: metaList,
+    data,
+    executable: false,
+    lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+    programAddress: HOOK_PROGRAM_ADDRESS,
+    space,
+  });
+}
+
 // DLMM takes the transfer hook accounts from the start of the remaining accounts and reads the
 // rest as bin arrays.
 describe("DLMM pool whose tokens have a transfer hook", () => {
@@ -51,6 +82,7 @@ describe("DLMM pool whose tokens have a transfer hook", () => {
     user = await generateKpAndFund(svm);
     admin = await generateKpAndFund(svm);
 
+    // The hook of token X has an account list and the hook of token Y has none. Both are valid.
     tokenXMint = await createTransferHookToken(
       svm,
       admin,
@@ -61,6 +93,7 @@ describe("DLMM pool whose tokens have a transfer hook", () => {
       admin,
       HOOK_PROGRAM_ADDRESS,
     );
+    await createExtraAccountMetaList(svm, tokenXMint);
     for (const mint of [tokenXMint, tokenYMint]) {
       for (const owner of [admin.address, user.address]) {
         await mintToken(
