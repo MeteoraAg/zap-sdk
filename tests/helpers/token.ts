@@ -7,14 +7,17 @@ import {
 } from "@solana/kit";
 import { getCreateAccountInstruction } from "@solana-program/system";
 import {
+  extension,
   findAssociatedTokenPda,
   getCreateAssociatedTokenInstruction,
   getInitializeMint2Instruction,
   getMintEncoder,
   getMintSize,
   getMintToInstruction,
+  getPreInitializeInstructionsForMintExtensions,
   getTokenDecoder,
   getTokenSize,
+  TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token-2022";
 import { NATIVE_MINT } from "@meteora-ag/dlmm";
@@ -56,6 +59,48 @@ export async function createToken(
   await signAndSendTransaction(svm, [createAccountIx, initializeMintIx], payer);
 
   return mintKeypair.address;
+}
+
+// A Token 2022 mint whose transfers call `hookProgram`.
+export async function createTransferHookToken(
+  svm: LiteSVM,
+  mintAuthority: KeyPairSigner,
+  hookProgram: Address,
+): Promise<Address> {
+  const mint = await generateKeyPairSigner();
+  const extensions = [
+    extension("TransferHook", {
+      authority: mintAuthority.address,
+      programId: hookProgram,
+    }),
+  ];
+  const space = BigInt(getMintSize(extensions));
+
+  await signAndSendTransaction(
+    svm,
+    [
+      getCreateAccountInstruction({
+        payer: mintAuthority,
+        newAccount: mint,
+        space,
+        lamports: svm.getRent().minimumBalance(space),
+        programAddress: TOKEN_2022_PROGRAM_ADDRESS,
+      }),
+      ...getPreInitializeInstructionsForMintExtensions(
+        mint.address,
+        extensions,
+      ),
+      getInitializeMint2Instruction({
+        mint: mint.address,
+        decimals: TOKEN_DECIMALS,
+        mintAuthority: mintAuthority.address,
+        freezeAuthority: null,
+      }),
+    ],
+    mintAuthority,
+  );
+
+  return mint.address;
 }
 
 export async function getAssociatedTokenAddress(

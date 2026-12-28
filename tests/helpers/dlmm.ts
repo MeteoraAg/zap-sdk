@@ -1,6 +1,7 @@
 import {
   assertAccountExists,
   generateKeyPairSigner,
+  lamports,
   type Address,
   type Instruction,
   type KeyPairSigner,
@@ -13,13 +14,15 @@ import DLMM, {
   deriveBinArray,
   deriveCustomizablePermissionlessLbPair,
   deriveEventAuthority,
+  deriveTokenBadge,
   getAddLiquidityByStrategy2Instruction,
   getBinArrayAccountMetasCoverage,
   getBinArrayIndexesCoverage,
   getInitializeBinArrayInstructionAsync,
-  getInitializeCustomizablePermissionlessLbPairInstructionAsync,
+  getInitializeCustomizablePermissionlessLbPair2InstructionAsync,
   getInitializePositionInstruction,
   getRemoveLiquidityByRange2Instruction,
+  getTokenBadgeEncoder,
   LB_CLMM_PROGRAM_ADDRESS,
   MAX_BIN_ARRAY_SIZE,
   ProgramStrategyType,
@@ -29,7 +32,11 @@ import DLMM, {
 
 import { createSvmRpc } from "./rpc";
 import { signAndSendTransaction } from "./svm";
-import { getAssociatedTokenAddress, getTokenBalance } from "./token";
+import {
+  getAssociatedTokenAddress,
+  getTokenBalance,
+  getTokenProgram,
+} from "./token";
 
 export const DLMM_ACTIVE_ID = 0;
 export const DLMM_BIN_STEP = 10;
@@ -59,16 +66,46 @@ async function getDlmmEventAuthority(): Promise<Address> {
   return eventAuthority;
 }
 
+// DLMM only takes a mint with a transfer hook when an operator has created its token badge.
+export async function createDlmmTokenBadge(
+  svm: LiteSVM,
+  tokenMint: Address,
+): Promise<Address> {
+  const [tokenBadge] = await deriveTokenBadge(
+    tokenMint,
+    LB_CLMM_PROGRAM_ADDRESS,
+  );
+  const data = getTokenBadgeEncoder().encode({
+    tokenMint,
+    padding: new Uint8Array(128),
+  });
+  const space = BigInt(data.length);
+  svm.setAccount({
+    address: tokenBadge,
+    data: new Uint8Array(data),
+    executable: false,
+    lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+    programAddress: LB_CLMM_PROGRAM_ADDRESS,
+    space,
+  });
+  return tokenBadge;
+}
+
 export async function createDlmmPool(params: {
   svm: LiteSVM;
   creator: KeyPairSigner;
   tokenXMint: Address;
   tokenYMint: Address;
+  tokenBadgeX?: Address;
+  tokenBadgeY?: Address;
   activeId?: number;
   binStep?: number;
   baseFactor?: number;
 }): Promise<Address> {
-  const { svm, creator, tokenXMint, tokenYMint } = params;
+  const { svm, creator, tokenXMint, tokenYMint, tokenBadgeX, tokenBadgeY } =
+    params;
+  const tokenProgramX = getTokenProgram(svm, tokenXMint);
+  const tokenProgramY = getTokenProgram(svm, tokenYMint);
 
   const activeId = params.activeId ?? DLMM_ACTIVE_ID;
   const binStep = params.binStep ?? DLMM_BIN_STEP;
@@ -81,14 +118,25 @@ export async function createDlmmPool(params: {
   );
 
   const instruction =
-    await getInitializeCustomizablePermissionlessLbPairInstructionAsync({
+    await getInitializeCustomizablePermissionlessLbPair2InstructionAsync({
       lbPair,
       tokenMintX: tokenXMint,
       tokenMintY: tokenYMint,
-      userTokenX: await getAssociatedTokenAddress(tokenXMint, creator.address),
-      userTokenY: await getAssociatedTokenAddress(tokenYMint, creator.address),
+      userTokenX: await getAssociatedTokenAddress(
+        tokenXMint,
+        creator.address,
+        tokenProgramX,
+      ),
+      userTokenY: await getAssociatedTokenAddress(
+        tokenYMint,
+        creator.address,
+        tokenProgramY,
+      ),
       funder: creator,
-      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      tokenBadgeX,
+      tokenBadgeY,
+      tokenProgramX,
+      tokenProgramY,
       eventAuthority: await getDlmmEventAuthority(),
       program: LB_CLMM_PROGRAM_ADDRESS,
       params: {

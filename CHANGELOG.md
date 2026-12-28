@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 - Added a client generated from the IDL with Codama, exported next to `Zap`. For each instruction of the program it has a builder and a parser (`get<Name>Instruction`, `parse<Name>Instruction`), and it has decoders for the ledger account and the crossed limit order event, `findLedgerPda`, `ZAP_PROGRAM_ADDRESS` and the program's errors as `ZAP_ERROR__<NAME>`.
 - Added the type `ZapRpc`.
+- Added the helper `getDlmmTransferHookAccounts`.
 
 ### Changed
 
@@ -46,6 +47,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 - Removed the `zapProgram` property of `Zap`, the types `ZapProgram` and `AccountsType`, and `convertAccountTypeToNumber`.
 - Removed the dependencies `@solana/web3.js`, `@anchor-lang/core`, `@solana/spl-token`, `bn.js` and `invariant`.
+
+### Fixed
+
+- `buildZapInDlmmTransaction` and `rebalanceDlmmPosition` pass the transfer hook accounts of the pool's tokens. Without them, both failed on a DLMM pool that has a token with a transfer hook.
 
 ## [2.2.0] - [PR #43](https://github.com/MeteoraAg/zap-sdk/pull/43)
 
