@@ -129,6 +129,36 @@ export function getNextBinArrayIndexWithLiquidity(
   return null;
 }
 
+/** Returns no accounts and no slices when neither mint has a transfer hook. */
+export async function getDlmmTransferHookAccounts(
+  connection: Connection,
+  lbPairState: LbPair,
+): Promise<{
+  remainingAccounts: AccountMeta[];
+  remainingAccountsInfo: RemainingAccountInfo;
+}> {
+  const [transferHookX, transferHookY] = await Promise.all([
+    getExtraAccountMetasForTransferHook(connection, lbPairState.tokenXMint),
+    getExtraAccountMetasForTransferHook(connection, lbPairState.tokenYMint),
+  ]);
+
+  const slices = [
+    {
+      accountsType: AccountsType.TransferHookX,
+      length: transferHookX.length,
+    },
+    {
+      accountsType: AccountsType.TransferHookY,
+      length: transferHookY.length,
+    },
+  ].filter((slice) => slice.length > 0);
+
+  return {
+    remainingAccounts: [...transferHookX, ...transferHookY],
+    remainingAccountsInfo: { slices },
+  };
+}
+
 export async function getDlmmRemainingAccounts(
   connection: Connection,
   lbPair: PublicKey,
@@ -154,29 +184,8 @@ export async function getDlmmRemainingAccounts(
     binArrayBitmapExtension = new PublicKey(DLMM_PROGRAM_ID);
   }
 
-  const transferHookXAccounts = await getExtraAccountMetasForTransferHook(
-    connection,
-    lbPairState.tokenXMint,
-  );
-  const transferHookYAccounts = await getExtraAccountMetasForTransferHook(
-    connection,
-    lbPairState.tokenYMint,
-  );
-  let remainingAccountsInfo: RemainingAccountInfo = { slices: [] };
-
-  if (transferHookXAccounts.length > 0) {
-    remainingAccountsInfo.slices.push({
-      accountsType: AccountsType.TransferHookX,
-      length: transferHookXAccounts.length,
-    });
-  }
-
-  if (transferHookYAccounts.length > 0) {
-    remainingAccountsInfo.slices.push({
-      accountsType: AccountsType.TransferHookY,
-      length: transferHookYAccounts.length,
-    });
-  }
+  const { remainingAccounts: transferHookAccounts, remainingAccountsInfo } =
+    await getDlmmTransferHookAccounts(connection, lbPairState);
 
   const [oracle] = deriveOracle(lbPair, DLMM_PROGRAM_ID);
   const [eventAuthority] = deriveEventAuthority(DLMM_PROGRAM_ID);
@@ -278,9 +287,7 @@ export async function getDlmmRemainingAccounts(
     };
   });
 
-  remainingAccounts.push(
-    ...[...transferHookXAccounts, ...transferHookYAccounts],
-  );
+  remainingAccounts.push(...transferHookAccounts);
   remainingAccounts.push(...binArraysAccountMeta);
 
   return {

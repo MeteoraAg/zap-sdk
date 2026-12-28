@@ -9,12 +9,16 @@ import {
   AccountLayout,
   createAssociatedTokenAccountInstruction,
   createInitializeMint2Instruction,
+  createInitializeTransferHookInstruction,
   createMintToInstruction,
   createSyncNativeInstruction,
+  ExtensionType,
   getAssociatedTokenAddressSync,
+  getMintLen,
   MINT_SIZE,
   MintLayout,
   NATIVE_MINT,
+  TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import { lamports } from "@solana/kit";
@@ -55,6 +59,42 @@ export function createToken(
   signAndSendTransaction(svm, transaction, [payer, mintKeypair]);
 
   return mintKeypair.publicKey;
+}
+
+// A Token 2022 mint whose transfers call `hookProgram`.
+export function createTransferHookToken(
+  svm: LiteSVM,
+  mintAuthority: Keypair,
+  hookProgram: PublicKey,
+): PublicKey {
+  const mint = Keypair.generate();
+  const space = getMintLen([ExtensionType.TransferHook]);
+
+  const transaction = new Transaction().add(
+    SystemProgram.createAccount({
+      fromPubkey: mintAuthority.publicKey,
+      newAccountPubkey: mint.publicKey,
+      space,
+      lamports: Number(svm.getRent().minimumBalance(BigInt(space))),
+      programId: TOKEN_2022_PROGRAM_ID,
+    }),
+    createInitializeTransferHookInstruction(
+      mint.publicKey,
+      mintAuthority.publicKey,
+      hookProgram,
+      TOKEN_2022_PROGRAM_ID,
+    ),
+    createInitializeMint2Instruction(
+      mint.publicKey,
+      TOKEN_DECIMALS,
+      mintAuthority.publicKey,
+      null,
+      TOKEN_2022_PROGRAM_ID,
+    ),
+  );
+  signAndSendTransaction(svm, transaction, [mintAuthority, mint]);
+
+  return mint.publicKey;
 }
 
 export function mintToken(

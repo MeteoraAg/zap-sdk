@@ -49,6 +49,7 @@ import {
   getDammV2RemainingAccounts,
   createDammV2SwapPayload,
   getDlmmRemainingAccounts,
+  getDlmmTransferHookAccounts,
   createDlmmSwapPayload,
   getLbPairState,
   getOrCreateATAInstruction,
@@ -115,7 +116,6 @@ import {
 } from "@solana/spl-token";
 import DLMM, {
   getTokenProgramId,
-  RemainingAccountInfo,
   getAndCapMaxActiveBinSlippage,
   BASIS_POINT_MAX,
   getBinArraysRequiredByPositionRange,
@@ -319,7 +319,6 @@ export class Zap {
     favorXInActiveId: boolean;
     binArrays: AccountMeta[];
     strategy: StrategyType;
-    remainingAccountInfo: RemainingAccountInfo;
   }): Promise<TransactionInstruction> {
     const {
       user,
@@ -332,7 +331,6 @@ export class Zap {
       favorXInActiveId,
       binArrays,
       strategy,
-      remainingAccountInfo,
     } = params;
 
     const lbPairState = await getLbPairState(this.connection, lbPair);
@@ -365,6 +363,9 @@ export class Zap {
       tokenYProgram,
     );
 
+    const { remainingAccounts, remainingAccountsInfo } =
+      await getDlmmTransferHookAccounts(this.connection, lbPairState);
+
     return await this.zapProgram.methods
       .zapInDlmmForInitializedPosition(
         activeId,
@@ -373,7 +374,7 @@ export class Zap {
         maxActiveBinSlippage,
         favorXInActiveId,
         toProgramStrategyType(strategy),
-        remainingAccountInfo,
+        remainingAccountsInfo,
       )
       .accountsPartial({
         ledger: deriveLedgerAccount(user),
@@ -397,7 +398,7 @@ export class Zap {
         dlmmEventAuthority: deriveDlmmEventAuthority(),
         systemProgram: SystemProgram.programId,
       })
-      .remainingAccounts(binArrays)
+      .remainingAccounts([...remainingAccounts, ...binArrays])
       .instruction();
   }
 
@@ -413,7 +414,6 @@ export class Zap {
     binArrayBitmapExtension: PublicKey;
     binArrays: AccountMeta[];
     strategy: StrategyType;
-    remainingAccountInfo: RemainingAccountInfo;
   }): Promise<TransactionInstruction> {
     const {
       user,
@@ -427,7 +427,6 @@ export class Zap {
       binArrayBitmapExtension,
       binArrays,
       strategy,
-      remainingAccountInfo,
     } = params;
 
     const lbPairState = await getLbPairState(this.connection, lbPair);
@@ -455,6 +454,9 @@ export class Zap {
       tokenYProgram,
     );
 
+    const { remainingAccounts, remainingAccountsInfo } =
+      await getDlmmTransferHookAccounts(this.connection, lbPairState);
+
     return await this.zapProgram.methods
       .zapInDlmmForUninitializedPosition(
         minDeltaId,
@@ -463,7 +465,7 @@ export class Zap {
         maxActiveBinSlippage,
         favorXInActiveId,
         toProgramStrategyType(strategy),
-        remainingAccountInfo,
+        remainingAccountsInfo,
       )
       .accountsPartial({
         ledger: deriveLedgerAccount(user),
@@ -487,7 +489,7 @@ export class Zap {
         dlmmEventAuthority: deriveDlmmEventAuthority(),
         systemProgram: SystemProgram.programId,
       })
-      .remainingAccounts(binArrays)
+      .remainingAccounts([...remainingAccounts, ...binArrays])
       .instruction();
   }
 
@@ -2208,19 +2210,6 @@ export class Zap {
       }
     }
 
-    const dlmm = await DLMM.create(this.connection, lbPair);
-    const { remainingAccountsInfo: remainingAccountInfo } =
-      await getDlmmRemainingAccounts(
-        this.connection,
-        lbPair,
-        user,
-        tokenXAccount,
-        tokenYAccount,
-        tokenXProgram,
-        tokenYProgram,
-        dlmm.lbPair,
-      );
-
     const zapInInstruction = await this.zapInDlmmForUninitializedPosition({
       user,
       lbPair,
@@ -2235,7 +2224,6 @@ export class Zap {
         deriveBinArrayBitmapExtension(lbPair, DLMM_PROGRAM_ID)[0],
       binArrays,
       strategy,
-      remainingAccountInfo,
     });
 
     const closeLedgerInstruction = await this.closeLedgerAccount(user, user);
@@ -2508,17 +2496,6 @@ export class Zap {
       isWritable: true,
     }));
 
-    const { remainingAccountsInfo: remainingAccountInfo } =
-      await getDlmmRemainingAccounts(
-        this.connection,
-        lbPair,
-        user,
-        userTokenX,
-        userTokenY,
-        tokenXProgram,
-        tokenYProgram,
-        dlmm.lbPair,
-      );
     const zapInInstruction = await this.zapInDlmmForInitializedPosition({
       user,
       lbPair,
@@ -2530,7 +2507,6 @@ export class Zap {
       favorXInActiveId,
       binArrays,
       strategy,
-      remainingAccountInfo,
     });
     const cleanUpInstructions: TransactionInstruction[] = [
       await this.closeLedgerAccount(user, user),

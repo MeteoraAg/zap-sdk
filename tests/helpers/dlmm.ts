@@ -6,6 +6,7 @@ import {
   Wallet,
 } from "@anchor-lang/core";
 import { LiteSVM } from "litesvm";
+import { lamports } from "@solana/kit";
 import {
   clusterApiUrl,
   ComputeBudgetProgram,
@@ -26,6 +27,7 @@ import DLMM, {
   deriveCustomizablePermissionlessLbPair,
   deriveOracle,
   deriveReserve,
+  deriveTokenBadge,
   getBinArrayAccountMetasCoverage,
   getBinArrayIndexesCoverage,
   LbPosition,
@@ -39,8 +41,9 @@ import {
   createLiteSvmConnection,
   getAccount,
   signAndSendTransaction,
+  toAddress,
 } from "./svm";
-import { getTokenBalance } from "./token";
+import { getTokenBalance, getTokenProgram } from "./token";
 
 export type DlmmProgram = Program<LbClmm>;
 export type LbPairState = IdlAccounts<LbClmm>["lbPair"];
@@ -84,17 +87,43 @@ export function getDlmmOutputMint(
     : lbPairState.tokenXMint;
 }
 
+// DLMM only takes a mint with a transfer hook when an operator has created its token badge.
+export async function createDlmmTokenBadge(
+  svm: LiteSVM,
+  tokenMint: PublicKey,
+): Promise<PublicKey> {
+  const [tokenBadge] = deriveTokenBadge(tokenMint, DLMM_PROGRAM_ID);
+  const data = await createDlmmProgram().coder.accounts.encode("tokenBadge", {
+    tokenMint,
+    padding: new Array(128).fill(0),
+  });
+  const space = BigInt(data.length);
+  svm.setAccount({
+    address: toAddress(tokenBadge),
+    data,
+    executable: false,
+    lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+    programAddress: toAddress(DLMM_PROGRAM_ID),
+    space,
+  });
+  return tokenBadge;
+}
+
 export async function createDlmmPool(params: {
   svm: LiteSVM;
   creator: Keypair;
   tokenXMint: PublicKey;
   tokenYMint: PublicKey;
+  tokenBadgeX?: PublicKey;
+  tokenBadgeY?: PublicKey;
   activeId?: number;
   binStep?: number;
   baseFactor?: number;
 }): Promise<PublicKey> {
   const { svm, creator, tokenXMint, tokenYMint } = params;
   const program = createDlmmProgram();
+  const tokenProgramX = getTokenProgram(svm, tokenXMint);
+  const tokenProgramY = getTokenProgram(svm, tokenYMint);
 
   const activeId = params.activeId ?? DLMM_ACTIVE_ID;
   const binStep = params.binStep ?? DLMM_BIN_STEP;
@@ -113,17 +142,17 @@ export async function createDlmmPool(params: {
     tokenXMint,
     creator.publicKey,
     true,
-    TOKEN_PROGRAM_ID,
+    tokenProgramX,
   );
   const userTokenY = getAssociatedTokenAddressSync(
     tokenYMint,
     creator.publicKey,
     true,
-    TOKEN_PROGRAM_ID,
+    tokenProgramY,
   );
 
   const transaction = await program.methods
-    .initializeCustomizablePermissionlessLbPair({
+    .initializeCustomizablePermissionlessLbPair2({
       activeId,
       binStep,
       baseFactor,
@@ -147,7 +176,10 @@ export async function createDlmmPool(params: {
       userTokenX,
       userTokenY,
       funder: creator.publicKey,
-      tokenProgram: TOKEN_PROGRAM_ID,
+      tokenBadgeX: params.tokenBadgeX ?? null,
+      tokenBadgeY: params.tokenBadgeY ?? null,
+      tokenProgramX,
+      tokenProgramY,
       systemProgram: SystemProgram.programId,
     })
     .transaction();
