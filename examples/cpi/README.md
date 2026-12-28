@@ -40,11 +40,11 @@ For `zap_out`, `payload_data` is the data of the AMM's swap instruction: DAMM v2
 
 ## Build and Test
 
-You need Rust and the [Solana CLI](https://solana.com/docs/intro/installation).
+You need Rust and the [Solana CLI](https://solana.com/docs/intro/installation) 4.1 or later. `--arch v3` builds for SBPF version 3, the only version that mainnet accepts for new programs.
 
 ```bash
 cd examples/cpi
-cargo build-sbf
+cargo build-sbf --arch v3
 cargo test
 ```
 
