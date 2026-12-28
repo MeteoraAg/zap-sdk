@@ -1,3 +1,9 @@
 # only resolve versions published at least a week ago (in minutes), a compromised release is
 # usually caught and unpublished within days
 minimumReleaseAge: 10080
+# Meteora's own SDKs, whose Kit releases came out on 2026-12-26. Only these versions are exempt from
+# the wait. Drop the entries once the releases are older than a week.
+minimumReleaseAgeExclude:
+  - "@meteora-ag/cp-amm-sdk@2.0.1"
+  - "@meteora-ag/dlmm@2.0.1"
+  - "@meteora-ag/dlmm-pro-sdk@0.3.1"
