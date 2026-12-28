@@ -1,41 +1,40 @@
-import { NATIVE_MINT, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
-  ComputeBudgetProgram,
-  Connection,
-  PublicKey,
-  TransactionInstruction,
-} from "@solana/web3.js";
+  fetchEncodedAccount,
+  type AccountMeta,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
+import {
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
 import Decimal from "decimal.js";
+import type { ZapRpc } from "../types";
 
 export async function getTokenProgramFromMint(
-  connection: Connection,
-  mint: PublicKey,
-): Promise<PublicKey> {
-  if (mint.equals(NATIVE_MINT)) {
-    return TOKEN_PROGRAM_ID;
+  rpc: ZapRpc,
+  mint: Address,
+): Promise<Address> {
+  if (mint === NATIVE_MINT) {
+    return TOKEN_PROGRAM_ADDRESS;
   }
 
   try {
-    const mintInfo = await connection.getAccountInfo(mint);
-    if (!mintInfo) {
-      throw new Error(`Mint account not found: ${mint.toString()}`);
+    const mintAccount = await fetchEncodedAccount(rpc, mint);
+    if (!mintAccount.exists) {
+      throw new Error(`Mint account not found: ${mint}`);
     }
 
-    if (
-      mintInfo.owner.equals(
-        new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"),
-      )
-    ) {
-      return new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
-    } else {
-      return TOKEN_PROGRAM_ID;
-    }
+    return mintAccount.programAddress === TOKEN_2022_PROGRAM_ADDRESS
+      ? TOKEN_2022_PROGRAM_ADDRESS
+      : TOKEN_PROGRAM_ADDRESS;
   } catch (error) {
     console.warn(
-      `Failed to determine token program for ${mint.toString()}, defaulting to TOKEN_PROGRAM_ID:`,
+      `Failed to determine token program for ${mint}, defaulting to the SPL Token program:`,
       error,
     );
-    return TOKEN_PROGRAM_ID;
+    return TOKEN_PROGRAM_ADDRESS;
   }
 }
 
@@ -53,10 +52,12 @@ export function convertUiAmountToLamports(
   return amount.mul(Decimal.pow(10, decimals));
 }
 
-export function filterOutComputeBudgetInstructions(
-  instructions: TransactionInstruction[],
-): TransactionInstruction[] {
-  return instructions.filter(
-    (ix) => !ix.programId.equals(ComputeBudgetProgram.programId),
-  );
+export function withRemainingAccounts(
+  instruction: Instruction,
+  remainingAccounts: readonly AccountMeta[],
+): Instruction {
+  return {
+    ...instruction,
+    accounts: [...(instruction.accounts ?? []), ...remainingAccounts],
+  };
 }

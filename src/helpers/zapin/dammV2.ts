@@ -1,6 +1,4 @@
 import { CpAmm, getTokenDecimals } from "@meteora-ag/cp-amm-sdk";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
-import BN from "bn.js";
 import Decimal from "decimal.js";
 import { getJupiterQuote } from "../jupiter";
 import { GetJupAndDammV2QuotesParams, JupiterQuoteResponse } from "../../types";
@@ -17,13 +15,13 @@ import {
 // x * p / A = (amount -x ) / B
 // x = amount * A / (p * B + A)
 export function calculateDirectPoolSwapAmount(
-  amount: BN,
+  amount: bigint,
   amountDecimals: number,
   currentPrice: Decimal,
   poolBalanceTokenA: Decimal,
   poolBalanceTokenB: Decimal,
   isInputTokenA: boolean,
-): BN {
+): bigint {
   const amountDecimal = convertLamportsToUiAmount(
     new Decimal(amount.toString()),
     amountDecimals,
@@ -46,23 +44,23 @@ export function calculateDirectPoolSwapAmount(
     swapAmountDecimal = numerator.div(denominator);
   }
 
-  return new BN(
+  return BigInt(
     convertUiAmountToLamports(swapAmountDecimal, amountDecimals)
       .floor()
-      .toString(),
+      .toFixed(),
   );
 }
 
 // x * p1 / A = (amount - x) * p2 / B
 // x = amount * p2 * A / (p1 * B + p2 * A)
 export function calculateIndirectPoolSwapAmount(
-  amount: BN,
+  amount: bigint,
   amountDecimals: number,
   price1: Decimal, // in terms of tokenA per inputToken
   price2: Decimal, // in terms of tokenB per inputToken
   poolBalanceTokenA: Decimal,
   poolBalanceTokenB: Decimal,
-): BN {
+): bigint {
   const amountDecimal = convertLamportsToUiAmount(
     new Decimal(amount.toString()),
     amountDecimals,
@@ -75,15 +73,15 @@ export function calculateIndirectPoolSwapAmount(
 
   const swapAmountDecimal = numerator.div(denominator);
 
-  return new BN(
+  return BigInt(
     convertUiAmountToLamports(swapAmountDecimal, amountDecimals)
       .floor()
-      .toString(),
+      .toFixed(),
   );
 }
 
 export async function getJupAndDammV2Quotes({
-  connection,
+  rpc,
   user,
   inputTokenMint,
   poolState,
@@ -95,34 +93,28 @@ export async function getJupAndDammV2Quotes({
   config,
 }: GetJupAndDammV2QuotesParams): Promise<{
   dammV2Quote: {
-    swapInAmount: BN;
-    consumedInAmount: BN;
-    swapOutAmount: BN;
-    minSwapOutAmount: BN;
-    totalFee: BN;
+    swapInAmount: bigint;
+    consumedInAmount: bigint;
+    swapOutAmount: bigint;
+    minSwapOutAmount: bigint;
+    totalFee: bigint;
     priceImpact: Decimal;
   } | null;
   jupiterQuote: JupiterQuoteResponse | null;
 }> {
-  const currentSlot = await connection.getSlot();
+  const currentSlot = await rpc.getSlot().send();
   const currentTime =
-    (await connection.getBlockTime(currentSlot)) ?? new Date().getTime() / 1000;
-  const dammV2 = new CpAmm(connection);
+    (await rpc.getBlockTime(currentSlot).send()) ??
+    BigInt(Math.floor(Date.now() / 1000));
+  const dammV2 = new CpAmm(rpc);
 
-  const inputTokenDecimal = await getTokenDecimals(
-    connection,
-    inputTokenMint,
-    TOKEN_PROGRAM_ID,
-  );
-  const ONE_TOKEN = convertUiAmountToLamports(
-    new Decimal(1),
-    inputTokenDecimal,
-  );
+  const inputTokenDecimal = await getTokenDecimals(rpc, inputTokenMint);
+  const ONE_TOKEN = 10n ** BigInt(inputTokenDecimal);
 
   let dammV2Quote = null;
   try {
     dammV2Quote = dammV2.getQuote({
-      inAmount: new BN(ONE_TOKEN.floor().toString()),
+      inAmount: ONE_TOKEN,
       inputTokenMint,
       slippage: dammV2SlippageBps,
       poolState,
@@ -136,15 +128,16 @@ export async function getJupAndDammV2Quotes({
     console.error("Error getting DAMM v2 quote:", error);
   }
 
-  const outputTokenMint = poolState.tokenAMint.equals(inputTokenMint)
-    ? poolState.tokenBMint
-    : poolState.tokenAMint;
+  const outputTokenMint =
+    poolState.tokenAMint === inputTokenMint
+      ? poolState.tokenBMint
+      : poolState.tokenAMint;
 
   const jupiterQuote = await getJupiterQuote(
     {
       inputMint: inputTokenMint,
       outputMint: outputTokenMint,
-      amount: new BN(ONE_TOKEN.floor().toString()),
+      amount: ONE_TOKEN,
       user,
       queryParams: {
         slippageBps: jupSlippageBps,
@@ -162,12 +155,12 @@ export async function getJupAndDammV2Quotes({
 export function getExtendMaxAmountTransfer(
   amount: string,
   percentage: number,
-): BN {
+): bigint {
   const extendAmount = new Decimal(amount)
     .mul(percentage)
     .div(100)
     .floor()
-    .toString();
+    .toFixed();
 
-  return new BN(amount).add(new BN(extendAmount));
+  return BigInt(amount) + BigInt(extendAmount);
 }

@@ -1,103 +1,91 @@
-import { AccountMeta, Connection, PublicKey } from "@solana/web3.js";
 import {
-  AccountsType,
-  BIN_ARRAY_INDEX_BOUND,
-  DLMM_PROGRAM_ID,
-  DLMM_SWAP_DISCRIMINATOR,
-  MEMO_PROGRAM_ID,
-} from "../constants";
-import BN from "bn.js";
+  AccountRole,
+  fetchEncodedAccount,
+  type AccountMeta,
+  type AccountSignerMeta,
+  type Address,
+  type ReadonlyUint8Array,
+  type TransactionSigner,
+} from "@solana/kit";
 import DLMM, {
-  BinArrayBitmapExtension,
-  isOverflowDefaultBinArrayBitmap,
+  accountsType,
   BIN_ARRAY_BITMAP_SIZE,
-  LbPair,
-  RemainingAccountInfo,
-  createProgram,
   deriveBinArrayBitmapExtension,
-  deriveOracle,
   deriveEventAuthority,
+  deriveOracle,
+  fetchMaybeBinArrayBitmapExtension,
+  getSwap2InstructionDataEncoder,
+  isOverflowDefaultBinArrayBitmap,
   StrategyType,
+  type BinArrayBitmapExtension,
+  type LbPair,
+  type RemainingAccountInfo,
 } from "@meteora-ag/dlmm";
+import {
+  BIN_ARRAY_INDEX_BOUND,
+  DLMM_PROGRAM_ADDRESS,
+  MEMO_PROGRAM_ADDRESS,
+} from "../constants";
+import { ProgramStrategyType } from "../generated";
+import type { ZapRpc } from "../types";
 import { getExtraAccountMetasForTransferHook } from "./token2022";
-import { ProgramStrategyType } from "../types";
 
 export async function getLbPairState(
-  connection: Connection,
-  lbPair: PublicKey,
+  rpc: ZapRpc,
+  lbPair: Address,
 ): Promise<LbPair> {
-  const dlmmClient = await DLMM.create(connection, lbPair, {
-    cluster: "mainnet-beta",
-    programId: new PublicKey(DLMM_PROGRAM_ID),
-  });
+  const dlmmClient = await DLMM.create(rpc, lbPair);
   return dlmmClient.lbPair;
 }
 
 export async function getBinArrayBitmapExtension(
-  connection: Connection,
-  binArray: PublicKey,
+  rpc: ZapRpc,
+  binArray: Address,
 ): Promise<BinArrayBitmapExtension | null> {
-  const program = createProgram(connection);
-  const account = await connection.getAccountInfo(binArray);
-  if (!account) {
-    return null;
-  }
-  return program.coder.accounts.decode(
-    "binArrayBitmapExtension",
-    Buffer.from(account.data),
-  );
+  const account = await fetchMaybeBinArrayBitmapExtension(rpc, binArray);
+  return account.exists ? account.data : null;
+}
+
+function isBitSet(bitmap: bigint, bit: bigint): boolean {
+  return ((bitmap >> bit) & 1n) === 1n;
 }
 
 export function getBitFromBinArrayIndexInBitmapExtension(
-  binArrayIndex: BN,
+  binArrayIndex: bigint,
   state: BinArrayBitmapExtension,
 ) {
   // In extension, the range start with -513 and 512
   // Brain burst, let's just shift back to the actual index and calculate from there ...
-  const idx = binArrayIndex.isNeg()
-    ? binArrayIndex.add(new BN(1)).abs().sub(BIN_ARRAY_BITMAP_SIZE)
-    : binArrayIndex.sub(BIN_ARRAY_BITMAP_SIZE);
+  const isNegative = binArrayIndex < 0n;
+  const idx = isNegative
+    ? -(binArrayIndex + 1n) - BIN_ARRAY_BITMAP_SIZE
+    : binArrayIndex - BIN_ARRAY_BITMAP_SIZE;
 
-  const bitmapOffset = idx.div(BIN_ARRAY_BITMAP_SIZE);
+  const bitmapOffset = Number(idx / BIN_ARRAY_BITMAP_SIZE);
 
-  const bitmap = binArrayIndex.isNeg()
-    ? state.negativeBinArrayBitmap[bitmapOffset.toNumber()]
-    : state.positiveBinArrayBitmap[bitmapOffset.toNumber()];
-
-  const { div: offsetToU64InBitmap, mod: offsetToBit } = idx.divmod(new BN(64));
+  const bitmap = isNegative
+    ? state.negativeBinArrayBitmap[bitmapOffset]
+    : state.positiveBinArrayBitmap[bitmapOffset];
 
   // Each U512 have 8 u64
-  const { mod: offsetToU64InChunkBitmap } = offsetToU64InBitmap.divmod(
-    new BN(8),
-  );
-
-  if (!bitmap) {
-    console.log(binArrayIndex.toString());
-    console.log(bitmapOffset.toString());
-  }
-
-  const chunkedBitmap = bitmap[offsetToU64InChunkBitmap.toNumber()];
-  return chunkedBitmap.testn(offsetToBit.toNumber());
+  const chunkedBitmap = bitmap[Number((idx / 64n) % 8n)];
+  return isBitSet(chunkedBitmap, idx % 64n);
 }
 
 export function getNextBinArrayIndexWithLiquidity(
-  binArrayIndex: BN,
+  binArrayIndex: bigint,
   pairState: LbPair,
   swapForY: boolean,
   state: BinArrayBitmapExtension | null,
-): BN | null {
+): bigint | null {
   const [minBinArrayIndex, maxBinArrayIndex] = BIN_ARRAY_INDEX_BOUND;
-  const step = swapForY ? new BN(-1) : new BN(1);
+  const step = swapForY ? -1n : 1n;
   // Start search from the next bin array index
   while (true) {
     if (isOverflowDefaultBinArrayBitmap(binArrayIndex)) {
       // Search in extension
       if (state) {
-        const isBitSet = getBitFromBinArrayIndexInBitmapExtension(
-          binArrayIndex,
-          state,
-        );
-        if (isBitSet) {
+        if (getBitFromBinArrayIndexInBitmapExtension(binArrayIndex, state)) {
           return binArrayIndex;
         }
       } else {
@@ -105,24 +93,15 @@ export function getNextBinArrayIndexWithLiquidity(
       }
     } else {
       // Because bitmap in pair state is continuous, -512 will be index 0. The add will shift to the actual index.
-      const actualIdx = binArrayIndex.add(BIN_ARRAY_BITMAP_SIZE);
+      const actualIdx = binArrayIndex + BIN_ARRAY_BITMAP_SIZE;
       // FullBitmap = U1024
-      let { div: offsetInFullBitmap, mod: index } = actualIdx.divmod(
-        new BN(64),
-      );
-      if (
-        pairState.binArrayBitmap[offsetInFullBitmap.toNumber()].testn(
-          index.toNumber(),
-        )
-      ) {
+      const chunk = pairState.binArrayBitmap[Number(actualIdx / 64n)];
+      if (isBitSet(chunk, actualIdx % 64n)) {
         return binArrayIndex;
       }
     }
-    binArrayIndex = binArrayIndex.add(step);
-    if (
-      binArrayIndex.gt(maxBinArrayIndex) ||
-      binArrayIndex.lt(minBinArrayIndex)
-    ) {
+    binArrayIndex += step;
+    if (binArrayIndex > maxBinArrayIndex || binArrayIndex < minBinArrayIndex) {
       break;
     }
   }
@@ -130,181 +109,94 @@ export function getNextBinArrayIndexWithLiquidity(
 }
 
 export async function getDlmmRemainingAccounts(
-  connection: Connection,
-  lbPair: PublicKey,
-  user: PublicKey,
-  userInputTokenAccount: PublicKey,
-  userTokenOutAccount: PublicKey,
-  tokenXProgram: PublicKey,
-  tokenYProgram: PublicKey,
+  rpc: ZapRpc,
+  lbPair: Address,
+  user: TransactionSigner,
+  userInputTokenAccount: Address,
+  userTokenOutAccount: Address,
+  tokenXProgram: Address,
+  tokenYProgram: Address,
   lbPairState: LbPair,
   swapForY = true,
 ): Promise<{
-  remainingAccounts: AccountMeta[];
+  remainingAccounts: (AccountMeta | AccountSignerMeta)[];
   remainingAccountsInfo: RemainingAccountInfo;
 }> {
-  let [binArrayBitmapExtension] = deriveBinArrayBitmapExtension(
+  const [binArrayBitmapExtension] = await deriveBinArrayBitmapExtension(
     lbPair,
-    DLMM_PROGRAM_ID,
+    DLMM_PROGRAM_ADDRESS,
   );
-  const binArrayBitmapExtensionState = await connection.getAccountInfo(
+  const binArrayBitmapExtensionAccount = await fetchEncodedAccount(
+    rpc,
     binArrayBitmapExtension,
   );
-  if (!binArrayBitmapExtensionState) {
-    binArrayBitmapExtension = new PublicKey(DLMM_PROGRAM_ID);
-  }
 
   const transferHookXAccounts = await getExtraAccountMetasForTransferHook(
-    connection,
+    rpc,
     lbPairState.tokenXMint,
   );
   const transferHookYAccounts = await getExtraAccountMetasForTransferHook(
-    connection,
+    rpc,
     lbPairState.tokenYMint,
   );
-  let remainingAccountsInfo: RemainingAccountInfo = { slices: [] };
+  const remainingAccountsInfo: RemainingAccountInfo = { slices: [] };
 
   if (transferHookXAccounts.length > 0) {
     remainingAccountsInfo.slices.push({
-      accountsType: AccountsType.TransferHookX,
+      accountsType: accountsType("TransferHookX"),
       length: transferHookXAccounts.length,
     });
   }
 
   if (transferHookYAccounts.length > 0) {
     remainingAccountsInfo.slices.push({
-      accountsType: AccountsType.TransferHookY,
+      accountsType: accountsType("TransferHookY"),
       length: transferHookYAccounts.length,
     });
   }
 
-  const [oracle] = deriveOracle(lbPair, DLMM_PROGRAM_ID);
-  const [eventAuthority] = deriveEventAuthority(DLMM_PROGRAM_ID);
+  const [oracle] = await deriveOracle(lbPair, DLMM_PROGRAM_ADDRESS);
+  const [eventAuthority] = await deriveEventAuthority(DLMM_PROGRAM_ADDRESS);
 
-  const remainingAccounts: AccountMeta[] = [
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: lbPair,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: binArrayBitmapExtension,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: lbPairState.reserveX,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: lbPairState.reserveY,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: userInputTokenAccount,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: userTokenOutAccount,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: lbPairState.tokenXMint,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: lbPairState.tokenYMint,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: oracle,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: new PublicKey(DLMM_PROGRAM_ID), // host fee option
-    },
-    {
-      isSigner: true,
-      isWritable: false,
-      pubkey: user,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: tokenXProgram,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: tokenYProgram,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: MEMO_PROGRAM_ID,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: eventAuthority,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: DLMM_PROGRAM_ID,
-    },
-  ];
-
-  const dlmmClient = await DLMM.create(connection, lbPair, {
-    cluster: "mainnet-beta",
-    programId: new PublicKey(DLMM_PROGRAM_ID),
-  });
+  const dlmmClient = await DLMM.create(rpc, lbPair);
   const binArrays = await dlmmClient.getBinArrayForSwap(swapForY, 5);
 
-  const binArraysAccountMeta: AccountMeta[] = binArrays.map((binArray) => {
-    return {
-      isSigner: false,
-      isWritable: true,
-      pubkey: binArray.publicKey,
-    };
-  });
-
-  remainingAccounts.push(
-    ...[...transferHookXAccounts, ...transferHookYAccounts],
-  );
-  remainingAccounts.push(...binArraysAccountMeta);
-
   return {
-    remainingAccounts,
+    remainingAccounts: [
+      { address: lbPair, role: AccountRole.WRITABLE },
+      // Kit does not compile a transaction with a writable program address, so the accounts left
+      // out are read-only.
+      binArrayBitmapExtensionAccount.exists
+        ? { address: binArrayBitmapExtension, role: AccountRole.WRITABLE }
+        : { address: DLMM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+      { address: lbPairState.reserveX, role: AccountRole.WRITABLE },
+      { address: lbPairState.reserveY, role: AccountRole.WRITABLE },
+      { address: userInputTokenAccount, role: AccountRole.WRITABLE },
+      { address: userTokenOutAccount, role: AccountRole.WRITABLE },
+      { address: lbPairState.tokenXMint, role: AccountRole.READONLY },
+      { address: lbPairState.tokenYMint, role: AccountRole.READONLY },
+      { address: oracle, role: AccountRole.WRITABLE },
+      // no host fee account
+      { address: DLMM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+      {
+        address: user.address,
+        role: AccountRole.READONLY_SIGNER,
+        signer: user,
+      },
+      { address: tokenXProgram, role: AccountRole.READONLY },
+      { address: tokenYProgram, role: AccountRole.READONLY },
+      { address: MEMO_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+      { address: eventAuthority, role: AccountRole.READONLY },
+      { address: DLMM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+      ...transferHookXAccounts,
+      ...transferHookYAccounts,
+      ...binArrays.map(({ publicKey }) => ({
+        address: publicKey,
+        role: AccountRole.WRITABLE,
+      })),
+    ],
     remainingAccountsInfo,
   };
-}
-
-export function convertAccountTypeToNumber(accountType: object): number {
-  if (JSON.stringify(accountType) === JSON.stringify({ transferHookX: {} })) {
-    return 0;
-  }
-
-  if (JSON.stringify(accountType) === JSON.stringify({ transferHookY: {} })) {
-    return 1;
-  }
-
-  if (
-    JSON.stringify(accountType) === JSON.stringify({ transferHookReward: {} })
-  ) {
-    return 2;
-  }
-
-  throw new Error(`Unknown account type: ${JSON.stringify(accountType)}`);
 }
 
 /**
@@ -312,39 +204,18 @@ export function convertAccountTypeToNumber(accountType: object): number {
  * @param amountIn - The input amount for the swap
  * @param minimumSwapAmountOut - The minimum amount out for the swap
  * @param remainingAccountsInfo - Information about remaining accounts including slices
- * @returns Buffer containing the payload data
- * Discriminator (8 bytes): [65, 75, 63, 76, 235, 91, 91, 136] - identifies this as a DLMM swap2 instruction.
- * Amount In (8 bytes): u64 little-endian - the swap amount (modified by zap program at runtime).
- * Minimum Amount Out (8 bytes): u64 little-endian - slippage protection (static value).
- * Slice Count (4 bytes): u32 little-endian - number of account type slices.
- * Slices Data (2 bytes per slice): Each slice contains:
- * -> Account Type (1 byte): enum value (0=TransferHookX, 1=TransferHookY, 2=TransferHookReward).
- * -> Length (1 byte): number of accounts in this slice.
+ * @returns The payload data. The zap program replaces its amount in with the amount it swaps
  */
 export function createDlmmSwapPayload(
-  amountIn: BN,
-  minimumSwapAmountOut: BN,
+  amountIn: bigint,
+  minimumSwapAmountOut: bigint,
   remainingAccountsInfo: RemainingAccountInfo,
-): Buffer {
-  const sliceCount = Buffer.alloc(4);
-  sliceCount.writeUInt32LE(remainingAccountsInfo.slices.length, 0);
-
-  const slicesData = Buffer.concat(
-    remainingAccountsInfo.slices.map((slice) => {
-      const sliceBuffer = Buffer.alloc(2);
-      sliceBuffer.writeUInt8(convertAccountTypeToNumber(slice.accountsType), 0);
-      sliceBuffer.writeUInt8(slice.length, 1);
-      return sliceBuffer;
-    }),
-  );
-
-  return Buffer.concat([
-    Buffer.from(DLMM_SWAP_DISCRIMINATOR),
-    amountIn.toArrayLike(Buffer, "le", 8),
-    minimumSwapAmountOut.toArrayLike(Buffer, "le", 8),
-    sliceCount,
-    slicesData,
-  ]);
+): ReadonlyUint8Array {
+  return getSwap2InstructionDataEncoder().encode({
+    amountIn,
+    minAmountOut: minimumSwapAmountOut,
+    remainingAccountsInfo,
+  });
 }
 
 export function toProgramStrategyType(
@@ -352,11 +223,11 @@ export function toProgramStrategyType(
 ): ProgramStrategyType {
   switch (strategy) {
     case StrategyType.Spot:
-      return { spot: {} };
+      return ProgramStrategyType.Spot;
     case StrategyType.Curve:
-      return { curve: {} };
+      return ProgramStrategyType.Curve;
     case StrategyType.BidAsk:
-      return { bidAsk: {} };
+      return ProgramStrategyType.BidAsk;
     default:
       throw new Error(`Unknown strategy: ${strategy}`);
   }
