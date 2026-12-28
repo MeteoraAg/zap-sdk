@@ -108,6 +108,36 @@ export function getNextBinArrayIndexWithLiquidity(
   return null;
 }
 
+/** Returns no accounts and no slices when neither mint has a transfer hook. */
+export async function getDlmmTransferHookAccounts(
+  rpc: ZapRpc,
+  lbPairState: LbPair,
+): Promise<{
+  remainingAccounts: AccountMeta[];
+  remainingAccountsInfo: RemainingAccountInfo;
+}> {
+  const [transferHookX, transferHookY] = await Promise.all([
+    getExtraAccountMetasForTransferHook(rpc, lbPairState.tokenXMint),
+    getExtraAccountMetasForTransferHook(rpc, lbPairState.tokenYMint),
+  ]);
+
+  const slices = [
+    {
+      accountsType: accountsType("TransferHookX"),
+      length: transferHookX.length,
+    },
+    {
+      accountsType: accountsType("TransferHookY"),
+      length: transferHookY.length,
+    },
+  ].filter((slice) => slice.length > 0);
+
+  return {
+    remainingAccounts: [...transferHookX, ...transferHookY],
+    remainingAccountsInfo: { slices },
+  };
+}
+
 export async function getDlmmRemainingAccounts(
   rpc: ZapRpc,
   lbPair: Address,
@@ -131,29 +161,8 @@ export async function getDlmmRemainingAccounts(
     binArrayBitmapExtension,
   );
 
-  const transferHookXAccounts = await getExtraAccountMetasForTransferHook(
-    rpc,
-    lbPairState.tokenXMint,
-  );
-  const transferHookYAccounts = await getExtraAccountMetasForTransferHook(
-    rpc,
-    lbPairState.tokenYMint,
-  );
-  const remainingAccountsInfo: RemainingAccountInfo = { slices: [] };
-
-  if (transferHookXAccounts.length > 0) {
-    remainingAccountsInfo.slices.push({
-      accountsType: accountsType("TransferHookX"),
-      length: transferHookXAccounts.length,
-    });
-  }
-
-  if (transferHookYAccounts.length > 0) {
-    remainingAccountsInfo.slices.push({
-      accountsType: accountsType("TransferHookY"),
-      length: transferHookYAccounts.length,
-    });
-  }
+  const { remainingAccounts: transferHookAccounts, remainingAccountsInfo } =
+    await getDlmmTransferHookAccounts(rpc, lbPairState);
 
   const [oracle] = await deriveOracle(lbPair, DLMM_PROGRAM_ADDRESS);
   const [eventAuthority] = await deriveEventAuthority(DLMM_PROGRAM_ADDRESS);
@@ -188,8 +197,7 @@ export async function getDlmmRemainingAccounts(
       { address: MEMO_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: eventAuthority, role: AccountRole.READONLY },
       { address: DLMM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
-      ...transferHookXAccounts,
-      ...transferHookYAccounts,
+      ...transferHookAccounts,
       ...binArrays.map(({ publicKey }) => ({
         address: publicKey,
         role: AccountRole.WRITABLE,
