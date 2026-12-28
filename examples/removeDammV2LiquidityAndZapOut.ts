@@ -1,11 +1,10 @@
 import {
-  Connection,
-  PublicKey,
-  Transaction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
-import BN from "bn.js";
+  address,
+  createSolanaRpc,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
 import { Zap } from "../src/zap";
 import { getJupiterQuote, getJupiterSwapInstruction } from "../src/helpers";
 import {
@@ -17,41 +16,40 @@ import {
   getTokenProgram,
   Rounding,
 } from "@meteora-ag/cp-amm-sdk";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { JUPITER_API_URL, JUPITER_API_KEY, RPC_URL } from "./constants";
-import { loadKeypairFromEnv, signV0Transaction } from "./helpers";
+import {
+  buildV0TransactionMessage,
+  loadKeypairFromEnv,
+  sendAndConfirmTransaction,
+  simulateTransaction,
+} from "./helpers";
 
 async function main() {
-  const connection = new Connection(RPC_URL);
+  const rpc = createSolanaRpc(RPC_URL);
 
-  const wallet = loadKeypairFromEnv();
-  console.log(`Using wallet: ${wallet.publicKey.toString()}`);
+  const wallet = await loadKeypairFromEnv();
+  console.log(`Using wallet: ${wallet.address}`);
 
-  const inputMint = new PublicKey(
-    "BFgdzMkTPdKKJeTipv2njtDEwhKxkgFueJQfJGt1jups",
-  );
-  const outputMint = new PublicKey(
-    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  );
+  const inputMint = address("BFgdzMkTPdKKJeTipv2njtDEwhKxkgFueJQfJGt1jups");
+  const outputMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 
-  const poolAddress = new PublicKey(
-    "7ccKzmrXBpFHwyZGPqPuKL6bEyWAETSnHwnWe3jEneVc",
-  );
+  const poolAddress = address("7ccKzmrXBpFHwyZGPqPuKL6bEyWAETSnHwnWe3jEneVc");
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
-  const cpAmm = new CpAmm(connection);
+  const cpAmm = new CpAmm(rpc);
 
   try {
     const [poolState, position, currentSlot] = await Promise.all([
       cpAmm.fetchPoolState(poolAddress),
-      cpAmm.getUserPositionByPool(poolAddress, wallet.publicKey),
-      connection.getSlot(),
+      cpAmm.getUserPositionByPool(poolAddress, wallet.address),
+      rpc.getSlot().send(),
     ]);
 
-    const currentTime = await connection.getBlockTime(currentSlot);
+    const currentTime = await rpc.getBlockTime(currentSlot).send();
 
     const liquidityDelta = position[0].positionState.unlockedLiquidity;
 
@@ -82,16 +80,16 @@ async function main() {
       amountBRemoved: amountBRemoved.toString(),
     });
 
-    const transaction = new Transaction();
+    const instructions: Instruction[] = [];
 
     const removeLiquidityTx = await cpAmm.removeLiquidity({
-      owner: wallet.publicKey,
+      owner: wallet,
       pool: poolAddress,
       position: position[0].position,
       positionNftAccount: position[0].positionNftAccount,
       liquidityDelta,
-      tokenAAmountThreshold: new BN(0),
-      tokenBAmountThreshold: new BN(0),
+      tokenAAmountThreshold: 0n,
+      tokenBAmountThreshold: 0n,
       tokenAMint: poolState.tokenAMint,
       tokenBMint: poolState.tokenBMint,
       tokenAVault: poolState.tokenAVault,
@@ -99,15 +97,15 @@ async function main() {
       tokenAProgram: getTokenProgram(poolState.tokenAFlag),
       tokenBProgram: getTokenProgram(poolState.tokenBFlag),
       vestings: [],
-      currentPoint: new BN(currentTime ?? 0),
+      currentPoint: currentTime ?? 0n,
     });
 
-    transaction.add(removeLiquidityTx);
+    instructions.push(...removeLiquidityTx.instructions);
 
-    let inputTokenProgram = TOKEN_PROGRAM_ID;
-    let outputTokenProgram = TOKEN_PROGRAM_ID;
+    let inputTokenProgram: Address = TOKEN_PROGRAM_ADDRESS;
+    let outputTokenProgram: Address = TOKEN_PROGRAM_ADDRESS;
 
-    if (poolState.tokenAMint.equals(inputMint)) {
+    if (poolState.tokenAMint === inputMint) {
       inputTokenProgram = getTokenProgram(poolState.tokenAFlag);
       outputTokenProgram = getTokenProgram(poolState.tokenBFlag);
     } else {
@@ -117,25 +115,17 @@ async function main() {
 
     console.log("Fetching quotes from DAMM v2 and Jupiter...");
 
-    const tokenADecimal = await getTokenDecimals(
-      connection,
-      poolState.tokenAMint,
-      TOKEN_PROGRAM_ID,
-    );
+    const tokenADecimal = await getTokenDecimals(rpc, poolState.tokenAMint);
 
-    const tokenBDecimal = await getTokenDecimals(
-      connection,
-      poolState.tokenBMint,
-      TOKEN_PROGRAM_ID,
-    );
+    const tokenBDecimal = await getTokenDecimals(rpc, poolState.tokenBMint);
 
     const [dammV2Quote, jupiterQuote] = await Promise.allSettled([
       cpAmm.getQuote({
         inAmount: amountARemoved,
         inputTokenMint: inputMint,
-        slippage: 0.5,
+        slippage: 50,
         poolState: poolState,
-        currentTime: currentTime ?? 0,
+        currentTime: currentTime ?? 0n,
         currentSlot,
         tokenADecimal,
         tokenBDecimal,
@@ -145,7 +135,7 @@ async function main() {
           inputMint: inputMint,
           outputMint: outputMint,
           amount: amountARemoved,
-          user: wallet.publicKey,
+          user: wallet.address,
           queryParams: { maxAccounts: 50, slippageBps: 50 },
         },
         {
@@ -182,23 +172,23 @@ async function main() {
       );
     }
 
-    let bestQuoteValue: BN | null = null;
+    let bestQuoteValue: bigint | null = null;
     let bestProtocol: string | null = null;
 
-    if (quotes.dammV2?.swapOutAmount) {
+    if (quotes.dammV2) {
       bestQuoteValue = quotes.dammV2.swapOutAmount;
       bestProtocol = "dammV2";
     }
 
     if (quotes.jupiter?.outAmount) {
-      const jupiterAmount = new BN(quotes.jupiter.outAmount);
-      if (!bestQuoteValue || jupiterAmount.gt(bestQuoteValue)) {
+      const jupiterAmount = BigInt(quotes.jupiter.outAmount);
+      if (bestQuoteValue === null || jupiterAmount > bestQuoteValue) {
         bestQuoteValue = jupiterAmount;
         bestProtocol = "jupiter";
       }
     }
 
-    if (!bestProtocol || !bestQuoteValue) {
+    if (!bestProtocol || bestQuoteValue === null) {
       throw new Error("No valid quotes obtained from any protocol");
     }
 
@@ -211,20 +201,20 @@ async function main() {
 
     if (bestProtocol === "dammV2") {
       zapOutTx = await zap.zapOutThroughDammV2({
-        user: wallet.publicKey,
+        user: wallet,
         poolAddress,
         inputMint,
         outputMint,
         inputTokenProgram,
         outputTokenProgram,
         amountIn: amountARemoved,
-        minimumSwapAmountOut: new BN(0),
+        minimumSwapAmountOut: 0n,
         maxSwapAmount: amountARemoved,
         percentageToZapOut: 100,
       });
     } else if (bestProtocol === "jupiter" && quotes.jupiter) {
       const swapInstructionResponse = await getJupiterSwapInstruction(
-        wallet.publicKey,
+        wallet.address,
         quotes.jupiter,
         {
           jupiterApiUrl: JUPITER_API_URL,
@@ -233,39 +223,37 @@ async function main() {
       );
 
       zapOutTx = await zap.zapOutThroughJupiter({
-        user: wallet.publicKey,
+        user: wallet,
         inputMint,
         outputMint,
         inputTokenProgram,
         outputTokenProgram,
         jupiterSwapResponse: swapInstructionResponse,
-        maxSwapAmount: new BN(quotes.jupiter.inAmount),
+        maxSwapAmount: BigInt(quotes.jupiter.inAmount),
         percentageToZapOut: 100,
       });
     } else {
       throw new Error(`Invalid protocol selected: ${bestProtocol}`);
     }
 
-    const { blockhash, lastValidBlockHeight } =
-      await connection.getLatestBlockhash();
+    const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
 
-    const versionedTransaction = new VersionedTransaction(
-      new TransactionMessage({
-        payerKey: wallet.publicKey,
-        recentBlockhash: blockhash,
-        instructions: [...transaction.instructions, ...zapOutTx.instructions],
-      }).compileToV0Message(zapOutTx.addressLookupTableAccounts),
+    const versionedTransaction = await signTransactionMessageWithSigners(
+      buildV0TransactionMessage({
+        payer: wallet,
+        latestBlockhash,
+        instructions: [...instructions, ...zapOutTx.instructions],
+        addressesByLookupTableAddress: zapOutTx.addressesByLookupTableAddress,
+      }),
     );
-    signV0Transaction(versionedTransaction, [wallet]);
 
-    const simulate = await connection.simulateTransaction(versionedTransaction);
+    const simulate = await simulateTransaction(rpc, versionedTransaction);
     console.log(simulate.value.logs);
 
     console.log("Sending zap transaction...");
-    const signature = await connection.sendTransaction(versionedTransaction);
-    await connection.confirmTransaction(
-      { signature, blockhash, lastValidBlockHeight },
-      "confirmed",
+    const signature = await sendAndConfirmTransaction(
+      rpc,
+      versionedTransaction,
     );
 
     console.log(`Zap transaction sent: ${signature}`);

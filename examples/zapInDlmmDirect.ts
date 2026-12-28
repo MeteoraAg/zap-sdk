@@ -1,16 +1,17 @@
-import { StrategyType } from "@meteora-ag/dlmm";
-import { NATIVE_MINT } from "@solana/spl-token";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { Connection } from "@solana/web3.js";
+import {
+  address,
+  createSolanaRpc,
+  generateKeyPairSigner,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
+import { NATIVE_MINT, StrategyType } from "@meteora-ag/dlmm";
 import { estimateDlmmDirectSwap, Zap } from "../src";
 import Decimal from "decimal.js";
-import BN from "bn.js";
 import {
   buildV0Transactions,
   createJitoTipIx,
   loadKeypairFromEnv,
   sendJitoBundle,
-  signV0Transaction,
 } from "./helpers";
 import { JUPITER_API_KEY, JUPITER_API_URL, RPC_URL } from "./constants";
 
@@ -19,24 +20,24 @@ const JITO_PRIVATE_KEY = process.env.JITO_PRIVATE_KEY!;
 const SWAP_SLIPPAGE_BPS = 1.5 * 100;
 
 async function main() {
-  const connection = new Connection(RPC_URL);
-  const user = loadKeypairFromEnv();
+  const rpc = createSolanaRpc(RPC_URL);
+  const user = await loadKeypairFromEnv();
   // SOL-USDC
-  const dlmmPool = new PublicKey("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
+  const dlmmPool = address("5rCf1DM8LjKTw4YqhnoLcngyZYeNnQqztScTogYHAS6");
   const inputTokenMint = NATIVE_MINT;
-  const amountUseToAddLiquidity = new BN(0.1 * 10 ** 9); // 0.1 SOL
+  const amountUseToAddLiquidity = BigInt(0.1 * 10 ** 9); // 0.1 SOL
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
   const binDelta = 34;
   const estimate = await estimateDlmmDirectSwap({
-    user: user.publicKey,
+    user: user.address,
     amountIn: amountUseToAddLiquidity,
     inputTokenMint: inputTokenMint,
     lbPair: dlmmPool,
-    connection,
+    rpc,
     swapSlippageBps: SWAP_SLIPPAGE_BPS,
     minDeltaId: -binDelta,
     maxDeltaId: binDelta,
@@ -51,7 +52,7 @@ async function main() {
   // Example only: the estimate above quoted Jupiter with maxAccounts=50.
   // Validate quoted outAmount vs market before sending. Not safe for every pool/size.
   const result = await zap.getZapInDlmmDirectParams({
-    user: user.publicKey,
+    user,
     directSwapEstimate: estimate.result,
     maxActiveBinSlippage: 50,
     favorXInActiveId: false,
@@ -59,10 +60,10 @@ async function main() {
     ...estimate.context,
   });
 
-  const position = Keypair.generate();
+  const position = await generateKeyPairSigner();
   const zapInDlmmTx = await zap.buildZapInDlmmTransaction({
     ...result,
-    position: position.publicKey,
+    position,
   });
 
   // return;
@@ -79,25 +80,25 @@ async function main() {
     .toNumber();
 
   const jitoTipsIx = createJitoTipIx({
-    payer: user.publicKey,
+    payer: user,
     lamports: jitoTip.toString(),
   });
 
-  const { blockhash } = await connection.getLatestBlockhash();
-  const finalTx = buildV0Transactions({
-    payer: user.publicKey,
-    blockhash,
-    instructions: [...zapInDlmmTx.instructions, jitoTipsIx],
-    addressLookupTableAccounts: zapInDlmmTx.addressLookupTableAccounts,
-    computeUnitLimit: 1_400_000,
-  });
-  for (const tx of finalTx) {
-    signV0Transaction(tx, [user, position]);
-
-    // const simulate = await connection.simulateTransaction(tx);
-    // console.log(simulate.value.logs);
-    // console.log(simulate.value.err);
-  }
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const finalTx = await Promise.all(
+    buildV0Transactions({
+      payer: user,
+      latestBlockhash,
+      instructions: [...zapInDlmmTx.instructions, jitoTipsIx],
+      addressesByLookupTableAddress: zapInDlmmTx.addressesByLookupTableAddress,
+      computeUnitLimit: 1_400_000,
+    }).map((message) => signTransactionMessageWithSigners(message)),
+  );
+  // for (const tx of finalTx) {
+  //   const simulate = await simulateTransaction(rpc, tx);
+  //   console.log(simulate.value.logs);
+  //   console.log(simulate.value.err);
+  // }
 
   // return;
 

@@ -1,76 +1,67 @@
 import {
-  Connection,
-  PublicKey,
-  Transaction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
-import BN from "bn.js";
+  address,
+  createSolanaRpc,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
 import { Zap } from "../src/zap";
 import { getJupiterQuote, getJupiterSwapInstruction } from "../src/helpers";
 import DLMM, { getTokenProgramId } from "@meteora-ag/dlmm";
-import { DLMM_PROGRAM_ID } from "../src";
-import { TOKEN_PROGRAM_ID } from "@solana/spl-token";
+import { DLMM_PROGRAM_ADDRESS } from "../src";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { JUPITER_API_KEY, JUPITER_API_URL, RPC_URL } from "./constants";
-import { loadKeypairFromEnv, signV0Transaction } from "./helpers";
+import {
+  buildV0TransactionMessage,
+  loadKeypairFromEnv,
+  sendAndConfirmTransaction,
+  simulateTransaction,
+} from "./helpers";
 
 async function main() {
-  const connection = new Connection(RPC_URL);
+  const rpc = createSolanaRpc(RPC_URL);
 
-  const wallet = loadKeypairFromEnv();
-  console.log(`Using wallet: ${wallet.publicKey.toString()}`);
+  const wallet = await loadKeypairFromEnv();
+  console.log(`Using wallet: ${wallet.address}`);
 
-  const inputMint = new PublicKey(
-    "BFgdzMkTPdKKJeTipv2njtDEwhKxkgFueJQfJGt1jups",
-  );
-  const outputMint = new PublicKey(
-    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  );
+  const inputMint = address("BFgdzMkTPdKKJeTipv2njtDEwhKxkgFueJQfJGt1jups");
+  const outputMint = address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 
-  const lbPairAddress = new PublicKey(
-    "FXtA1E2VCBZvbRLHnUeYPW7TZuNF8AqyN11PGsjhG26i",
-  );
+  const lbPairAddress = address("FXtA1E2VCBZvbRLHnUeYPW7TZuNF8AqyN11PGsjhG26i");
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
-  const dlmm = await DLMM.create(connection, lbPairAddress, {
+  const dlmm = await DLMM.create(rpc, lbPairAddress, {
     cluster: "mainnet-beta",
-    programId: new PublicKey(DLMM_PROGRAM_ID),
+    programAddress: DLMM_PROGRAM_ADDRESS,
   });
 
   try {
     const { userPositions } = await dlmm.getPositionsByUserAndLbPair(
-      wallet.publicKey,
+      wallet.address,
     );
 
     if (userPositions.length === 0) {
       throw new Error("No positions found for this user");
     }
 
-    let totalAmountXRemoved = new BN(0);
-    let totalAmountYRemoved = new BN(0);
+    let totalAmountXRemoved = 0n;
+    let totalAmountYRemoved = 0n;
 
     for (const { positionData } of userPositions) {
       for (const binData of positionData.positionBinData) {
-        totalAmountXRemoved = totalAmountXRemoved.add(
-          new BN(binData.positionXAmount),
-        );
-        totalAmountYRemoved = totalAmountYRemoved.add(
-          new BN(binData.positionYAmount),
-        );
+        totalAmountXRemoved += BigInt(binData.positionXAmount);
+        totalAmountYRemoved += BigInt(binData.positionYAmount);
       }
     }
 
-    const amountXRemoved = totalAmountXRemoved.mul(new BN(1)).div(new BN(100));
+    const amountXRemoved = (totalAmountXRemoved * 1n) / 100n;
 
     console.log({
       amountXRemoved: amountXRemoved.toString(),
-      amountYRemoved: totalAmountYRemoved
-        .mul(new BN(1))
-        .div(new BN(100))
-        .toString(),
+      amountYRemoved: ((totalAmountYRemoved * 1n) / 100n).toString(),
       totalAmountX: totalAmountXRemoved.toString(),
       totalAmountY: totalAmountYRemoved.toString(),
     });
@@ -82,25 +73,25 @@ async function main() {
         );
         return dlmm.removeLiquidity({
           position: publicKey,
-          user: wallet.publicKey,
+          user: wallet,
           fromBinId: binIdsToRemove[0],
           toBinId: binIdsToRemove[binIdsToRemove.length - 1],
-          bps: new BN(1 * 100), // Remove 1% of liquidity
+          bps: 1 * 100, // Remove 1% of liquidity
           shouldClaimAndClose: true,
         });
       }),
     );
 
-    const transaction = new Transaction();
+    const instructions: Instruction[] = [];
 
-    removeLiquidityTxs.forEach((tx) => {
-      transaction.add(...tx);
+    removeLiquidityTxs.forEach((txs) => {
+      instructions.push(...txs.flatMap((tx) => tx.instructions));
     });
 
-    let inputTokenProgram = TOKEN_PROGRAM_ID;
-    let outputTokenProgram = TOKEN_PROGRAM_ID;
+    let inputTokenProgram: Address = TOKEN_PROGRAM_ADDRESS;
+    let outputTokenProgram: Address = TOKEN_PROGRAM_ADDRESS;
 
-    if (dlmm.lbPair.tokenXMint.equals(inputMint)) {
+    if (dlmm.lbPair.tokenXMint === inputMint) {
       const tokenPrograms = getTokenProgramId(dlmm.lbPair);
       inputTokenProgram = tokenPrograms.tokenXProgram;
       outputTokenProgram = tokenPrograms.tokenYProgram;
@@ -115,14 +106,14 @@ async function main() {
       dlmm
         .getBinArrayForSwap(true, 5)
         .then((binArrays) =>
-          dlmm.swapQuote(amountXRemoved, true, new BN(50), binArrays),
+          dlmm.swapQuote(amountXRemoved, true, 50, binArrays),
         ),
       getJupiterQuote(
         {
           inputMint: inputMint,
           outputMint: outputMint,
           amount: amountXRemoved,
-          user: wallet.publicKey,
+          user: wallet.address,
           queryParams: { maxAccounts: 50, slippageBps: 20 },
         },
         {
@@ -157,23 +148,23 @@ async function main() {
       );
     }
 
-    let bestQuoteValue: BN | null = null;
+    let bestQuoteValue: bigint | null = null;
     let bestProtocol: string | null = null;
 
-    if (quotes.dlmm?.outAmount) {
+    if (quotes.dlmm) {
       bestQuoteValue = quotes.dlmm.outAmount;
       bestProtocol = "dlmm";
     }
 
     if (quotes.jupiter?.outAmount) {
-      const jupiterAmount = new BN(quotes.jupiter.outAmount);
-      if (!bestQuoteValue || jupiterAmount.gt(bestQuoteValue)) {
+      const jupiterAmount = BigInt(quotes.jupiter.outAmount);
+      if (bestQuoteValue === null || jupiterAmount > bestQuoteValue) {
         bestQuoteValue = jupiterAmount;
         bestProtocol = "jupiter";
       }
     }
 
-    if (!bestProtocol || !bestQuoteValue) {
+    if (!bestProtocol || bestQuoteValue === null) {
       throw new Error("No valid quotes obtained from any protocol");
     }
 
@@ -186,20 +177,20 @@ async function main() {
 
     if (bestProtocol === "dlmm") {
       zapOutTx = await zap.zapOutThroughDlmm({
-        user: wallet.publicKey,
+        user: wallet,
         lbPairAddress,
         inputMint,
         outputMint,
         inputTokenProgram,
         outputTokenProgram,
         amountIn: amountXRemoved,
-        minimumSwapAmountOut: new BN(0),
+        minimumSwapAmountOut: 0n,
         maxSwapAmount: amountXRemoved,
         percentageToZapOut: 100,
       });
     } else if (bestProtocol === "jupiter" && quotes.jupiter) {
       const swapInstructionResponse = await getJupiterSwapInstruction(
-        wallet.publicKey,
+        wallet.address,
         quotes.jupiter,
         {
           jupiterApiUrl: JUPITER_API_URL,
@@ -208,39 +199,37 @@ async function main() {
       );
 
       zapOutTx = await zap.zapOutThroughJupiter({
-        user: wallet.publicKey,
+        user: wallet,
         inputMint,
         outputMint,
         inputTokenProgram,
         outputTokenProgram,
         jupiterSwapResponse: swapInstructionResponse,
-        maxSwapAmount: new BN(quotes.jupiter.inAmount),
+        maxSwapAmount: BigInt(quotes.jupiter.inAmount),
         percentageToZapOut: 100,
       });
     } else {
       throw new Error(`Invalid protocol selected: ${bestProtocol}`);
     }
 
-    const { blockhash, lastValidBlockHeight } =
-      await connection.getLatestBlockhash();
+    const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
 
-    const versionedTransaction = new VersionedTransaction(
-      new TransactionMessage({
-        payerKey: wallet.publicKey,
-        recentBlockhash: blockhash,
-        instructions: [...transaction.instructions, ...zapOutTx.instructions],
-      }).compileToV0Message(zapOutTx.addressLookupTableAccounts),
+    const versionedTransaction = await signTransactionMessageWithSigners(
+      buildV0TransactionMessage({
+        payer: wallet,
+        latestBlockhash,
+        instructions: [...instructions, ...zapOutTx.instructions],
+        addressesByLookupTableAddress: zapOutTx.addressesByLookupTableAddress,
+      }),
     );
-    signV0Transaction(versionedTransaction, [wallet]);
 
-    const simulate = await connection.simulateTransaction(versionedTransaction);
+    const simulate = await simulateTransaction(rpc, versionedTransaction);
     console.log(simulate.value.logs);
 
     console.log("Sending zap transaction...");
-    const signature = await connection.sendTransaction(versionedTransaction);
-    await connection.confirmTransaction(
-      { signature, blockhash, lastValidBlockHeight },
-      "confirmed",
+    const signature = await sendAndConfirmTransaction(
+      rpc,
+      versionedTransaction,
     );
 
     console.log(`Zap transaction sent: ${signature}`);

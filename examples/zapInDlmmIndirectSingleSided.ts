@@ -1,16 +1,17 @@
-import { StrategyType } from "@meteora-ag/dlmm";
-import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Connection } from "@solana/web3.js";
+import {
+  address,
+  createSolanaRpc,
+  generateKeyPairSigner,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
+import { NATIVE_MINT, StrategyType } from "@meteora-ag/dlmm";
 import { Zap, estimateDlmmIndirectSwap, DlmmSingleSided } from "../src";
 import Decimal from "decimal.js";
-import { NATIVE_MINT } from "@solana/spl-token";
-import BN from "bn.js";
 import {
   buildV0Transactions,
   createJitoTipIx,
   loadKeypairFromEnv,
   sendJitoBundle,
-  signV0Transaction,
 } from "./helpers";
 import { JUPITER_API_KEY, JUPITER_API_URL, RPC_URL } from "./constants";
 
@@ -19,17 +20,15 @@ const JITO_PRIVATE_KEY = process.env.JITO_PRIVATE_KEY!;
 const SWAP_SLIPPAGE_BPS = 1.5 * 100;
 
 async function main() {
-  const connection = new Connection(RPC_URL);
-  const user = loadKeypairFromEnv();
+  const rpc = createSolanaRpc(RPC_URL);
+  const user = await loadKeypairFromEnv();
   // MET-USDC pool (x = MET, y = USDC)
-  const dlmmPool = new PublicKey(
-    "5hbf9JP8k5zdrZp9pokPypFQoBse5mGCmW6nqodurGcd",
-  );
+  const dlmmPool = address("5hbf9JP8k5zdrZp9pokPypFQoBse5mGCmW6nqodurGcd");
   const inputTokenMint = NATIVE_MINT;
 
-  const amountUseToAddLiquidity = new BN(0.001 * LAMPORTS_PER_SOL);
+  const amountUseToAddLiquidity = BigInt(0.001 * 10 ** 9);
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
@@ -43,11 +42,11 @@ async function main() {
 
   // Pass singleSided to estimateIndirectSwap
   const estimate = await estimateDlmmIndirectSwap({
-    user: user.publicKey,
+    user: user.address,
     amountIn: amountUseToAddLiquidity,
     inputTokenMint: inputTokenMint,
     lbPair: dlmmPool,
-    connection: connection,
+    rpc,
     swapSlippageBps: SWAP_SLIPPAGE_BPS,
     minDeltaId,
     maxDeltaId,
@@ -61,7 +60,7 @@ async function main() {
   });
 
   const result = await zap.getZapInDlmmIndirectParams({
-    user: user.publicKey,
+    user,
     maxActiveBinSlippage: 50,
     favorXInActiveId,
     indirectSwapEstimate: estimate.result,
@@ -70,10 +69,10 @@ async function main() {
     ...estimate.context,
   });
 
-  const position = Keypair.generate();
+  const position = await generateKeyPairSigner();
   const zapInDlmmTx = await zap.buildZapInDlmmTransaction({
     ...result,
-    position: position.publicKey,
+    position,
   });
 
   // return;
@@ -90,25 +89,25 @@ async function main() {
     .toNumber();
 
   const jitoTipsIx = createJitoTipIx({
-    payer: user.publicKey,
+    payer: user,
     lamports: jitoTip.toString(),
   });
 
-  const { blockhash } = await connection.getLatestBlockhash();
-  const finalTx = buildV0Transactions({
-    payer: user.publicKey,
-    blockhash,
-    instructions: [...zapInDlmmTx.instructions, jitoTipsIx],
-    addressLookupTableAccounts: zapInDlmmTx.addressLookupTableAccounts,
-    computeUnitLimit: 1_400_000,
-  });
-  for (const tx of finalTx) {
-    signV0Transaction(tx, [user, position]);
-
-    // const simulate = await connection.simulateTransaction(tx);
-    // console.log(simulate.value.logs);
-    // console.log(simulate.value.err);
-  }
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const finalTx = await Promise.all(
+    buildV0Transactions({
+      payer: user,
+      latestBlockhash,
+      instructions: [...zapInDlmmTx.instructions, jitoTipsIx],
+      addressesByLookupTableAddress: zapInDlmmTx.addressesByLookupTableAddress,
+      computeUnitLimit: 1_400_000,
+    }).map((message) => signTransactionMessageWithSigners(message)),
+  );
+  // for (const tx of finalTx) {
+  //   const simulate = await simulateTransaction(rpc, tx);
+  //   console.log(simulate.value.logs);
+  //   console.log(simulate.value.err);
+  // }
 
   // return;
 

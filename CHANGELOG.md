@@ -20,6 +20,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Breaking Changes
 
+## [3.0.0] - [PR #45](https://github.com/MeteoraAg/zap-sdk/pull/45)
+
+### Added
+
+- Added a client generated from the IDL with Codama, exported next to `Zap`. For each instruction of the program it has a builder and a parser (`get<Name>Instruction`, `parse<Name>Instruction`), and it has decoders for the ledger account and the crossed limit order event, `findLedgerPda`, `ZAP_PROGRAM_ADDRESS` and the program's errors as `ZAP_ERROR__<NAME>`.
+- Added the type `ZapRpc`.
+
+### Changed
+
+- The SDK is built on `@solana/kit`, which is a peer dependency. Every function that took or returned a type of `@solana/web3.js`, `@solana/spl-token` or `bn.js` has a new signature, so this release is breaking for all callers.
+- `new Zap(rpc, config?)` takes a Kit RPC in place of a `Connection`, and so do the helpers. The `connection` field of their params is now `rpc`.
+- The builders return Kit instructions. `addressLookupTableAccounts` is now `addressesByLookupTableAddress`, which Kit's `compressTransactionMessageUsingAddressLookupTables` takes as is.
+- A builder parameter whose account signs is a `TransactionSigner`, which the builder attaches to its instructions: `user`, the `position` of `buildZapInDlmmTransaction` and the `nftMint` of `buildZapInDlmmProTransaction` and `openDlmmProCrossedLimitOrder`. Every other key is an `Address`, including the `user` of the quote and estimate functions.
+- Keys are an `Address` in place of a `PublicKey`, 64-bit and wider integers are a `bigint` in place of a `BN`, and byte arrays are a `ReadonlyUint8Array` in place of a `Buffer`.
+- The parameter types of the program, such as `ZapOutParameters` and `DlmmProZapInParameters`, are the generated ones, under the same names. `ProgramStrategyType` is an enum.
+- The `derive*` functions and `unwrapSOLInstruction` are async.
+- `getOrCreateATAInstruction` no longer takes `connection` and `allowOwnerOffCurve`, and `unwrapSOLInstruction` no longer takes `allowOwnerOffCurve`. An owner off the ed25519 curve, such as a multisig vault, works in every builder.
+- `getTokenAccountBalance` returns a `bigint` in place of a string.
+- Renamed `JUP_V6_PROGRAM_ID`, `DAMM_V2_PROGRAM_ID`, `DLMM_PROGRAM_ID`, `DLMM_PRO_PROGRAM_ID`, `MEMO_PROGRAM_ID` and `ZAP_PROGRAM_ID` to `*_PROGRAM_ADDRESS`.
+- Bumped the dependencies `@meteora-ag/cp-amm-sdk` to `^2.0.1`, `@meteora-ag/dlmm` to `^2.0.1` and `@meteora-ag/dlmm-pro-sdk` to `^0.3.1`.
+- With DLMM SDK 2, the rebalance instruction of `rebalanceDlmmPosition` also takes the bin arrays the active bin can move to within the slippage, so its transaction can be larger than before.
+
+### Removed
+
+- Removed the `zapProgram` property of `Zap`, the types `ZapProgram` and `AccountsType`, and `convertAccountTypeToNumber`.
+- Removed the dependencies `@solana/web3.js`, `@anchor-lang/core`, `@solana/spl-token`, `bn.js` and `invariant`.
+
 ## [2.2.0] - [PR #43](https://github.com/MeteoraAg/zap-sdk/pull/43)
 
 ### Added
