@@ -1,3 +1,4 @@
+examples/cpi/idls
 pnpm-lock.yaml
 src/generated
 src/idl/zap

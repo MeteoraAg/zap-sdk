@@ -142,3 +142,6 @@ vite.config.ts.timestamp-*
 scripts/
 
 keys/
+
+# Rust build output
+target/
