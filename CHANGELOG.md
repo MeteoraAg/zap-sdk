@@ -51,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 ### Fixed
 
 - `buildZapInDlmmTransaction` and `rebalanceDlmmPosition` pass the transfer hook accounts of the pool's tokens. Without them, both failed on a DLMM pool that has a token with a transfer hook.
+- `getExtraAccountMetasForTransferHook` returns the hook program when the hook has no extra account list. It returned no accounts, so zap ins and zap outs through DLMM failed for such a token.
 
 ## [2.2.0] - [PR #43](https://github.com/MeteoraAg/zap-sdk/pull/43)
 
