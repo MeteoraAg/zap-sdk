@@ -48,6 +48,8 @@ pub struct ZapInDlmmForUninitializedPosition<'info> {
 
 /// The remaining accounts are the transfer hook accounts that `remaining_accounts_info` describes,
 /// then the bin arrays of the position.
+///
+/// The bin arrays must exist already. Create missing ones first with DLMM's `initialize_bin_array`.
 pub fn zap_in_dlmm_for_uninitialized_position<'info>(
     ctx: Context<'info, ZapInDlmmForUninitializedPosition<'info>>,
     min_delta_id: i32,
