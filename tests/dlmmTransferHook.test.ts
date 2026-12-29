@@ -10,7 +10,11 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
-import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
+import {
+  getExtraAccountMetasEncoder,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  type ExtraAccountMeta,
+} from "@solana-program/token-2022";
 import { MAX_BIN_ARRAY_SIZE } from "@meteora-ag/dlmm";
 import { deriveLimitOrder } from "@meteora-ag/dlmm-pro-sdk";
 
@@ -49,19 +53,20 @@ const HOOK_PROGRAM_ADDRESS = address(
   "ComputeBudget111111111111111111111111111111",
 );
 
-// The account in which a hook lists the extra accounts it needs, here none.
+// The account in which a hook lists the extra accounts it needs.
 async function createExtraAccountMetaList(
   svm: LiteSVM,
   mint: Address,
+  metas: ExtraAccountMeta[] = [],
 ): Promise<void> {
   const [metaList] = await getProgramDerivedAddress({
     programAddress: HOOK_PROGRAM_ADDRESS,
     seeds: ["extra-account-metas", getAddressEncoder().encode(mint)],
   });
-  const data = Buffer.alloc(16);
-  // discriminator of the Execute instruction, then the length of the list and its count of 0
-  Buffer.from([105, 37, 101, 197, 75, 251, 102, 26]).copy(data);
-  data.writeUInt32LE(4, 8);
+  const data = new Uint8Array(getExtraAccountMetasEncoder().encode(metas));
+  // discriminator of the Execute instruction, then the length of the list
+  data.set([105, 37, 101, 197, 75, 251, 102, 26]);
+  new DataView(data.buffer).setUint32(8, data.length - (8 + 4), true);
   const space = BigInt(data.length);
   svm.setAccount({
     address: metaList,
@@ -249,7 +254,6 @@ describe("DLMM Pro pool whose tokens have a transfer hook", () => {
         admin,
         HOOK_PROGRAM_ADDRESS,
       );
-      await createExtraAccountMetaList(svm, mint);
       for (const owner of [admin.address, user.address]) {
         await mintToken(
           svm,
@@ -263,6 +267,7 @@ describe("DLMM Pro pool whose tokens have a transfer hook", () => {
       return mint;
     };
     tokenXMint = await createMint();
+    await createExtraAccountMetaList(svm, tokenXMint);
     tokenYMint = await createMint();
     pool = await createSeededDlmmProPool(svm, admin, tokenXMint, tokenYMint, {
       tokenBadgeX: await createDlmmProTokenBadge(svm, tokenXMint),
@@ -270,7 +275,7 @@ describe("DLMM Pro pool whose tokens have a transfer hook", () => {
     });
   });
 
-  it("zap in direct", async () => {
+  async function zapIn(user: KeyPairSigner) {
     // Jupiter quotes 1 lamport out, so the swap goes through the DLMM Pro pool.
     const { restore } = mockJupiterFetch(svm, user.address, tokenXMint, [
       {
@@ -291,6 +296,10 @@ describe("DLMM Pro pool whose tokens have a transfer hook", () => {
 
     const [position] = await getDlmmProPositionRanges(svm, nftMint.address);
     expect(position.unlockedLiquidity > 0n).toBe(true);
+  }
+
+  it("zap in direct", async () => {
+    await zapIn(user);
   });
 
   it("crossed limit order that swaps, then rests", async () => {
@@ -309,6 +318,63 @@ describe("DLMM Pro pool whose tokens have a transfer hook", () => {
 
     const limitOrder = await deriveLimitOrder(nftMint.address);
     expect(svm.getAccount(limitOrder).exists).toBe(true);
+  });
+
+  describe("with a hook that reads the owners of both token accounts, for a new token account", () => {
+    let newUser: KeyPairSigner;
+
+    beforeEach(async () => {
+      await createExtraAccountMetaList(svm, tokenYMint, [
+        {
+          config: {
+            __kind: "ProgramPda",
+            // The source is the account at index 0, the destination the one at index 2
+            seeds: [0, 2].map((accountIndex) => ({
+              __kind: "AccountData",
+              accountIndex,
+              dataIndex: 32,
+              length: 32,
+            })),
+          },
+          isSigner: false,
+          isWritable: false,
+        },
+      ]);
+      newUser = await generateKpAndFund(svm);
+      await mintToken(
+        svm,
+        admin,
+        tokenXMint,
+        admin,
+        newUser.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
+      );
+    });
+
+    it("zap in direct", async () => {
+      await zapIn(newUser);
+    });
+
+    it("crossed limit order", async () => {
+      const { instructions } = await new Zap(
+        createSvmRpc(svm),
+      ).openDlmmProCrossedLimitOrder({
+        user: newUser,
+        pool,
+        nftMint: await generateKeyPairSigner(),
+        isAskSide: true,
+        amount: amountIn,
+        tickId: -8,
+      });
+      await signAndSendTransaction(svm, instructions, newUser);
+
+      const userTokenY = await getAssociatedTokenAddress(
+        tokenYMint,
+        newUser.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
+      );
+      expect(getTokenBalance(svm, userTokenY)).toBeGreaterThan(0n);
+    });
   });
 
   it("zap out", async () => {

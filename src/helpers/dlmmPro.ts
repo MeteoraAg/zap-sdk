@@ -207,12 +207,13 @@ async function getTransferHookLeg(
 ): Promise<TransferHookLeg> {
   const reserve = await deriveReserve(mint, pool);
   return isDeposit
-    ? { mint, source: userToken, destination: reserve, authority: user }
+    ? { mint, source: userToken, destination: reserve, authority: user, user }
     : {
         mint,
         source: reserve,
         destination: userToken,
         authority: await derivePoolAuthority(),
+        user,
       };
 }
 
