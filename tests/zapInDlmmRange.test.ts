@@ -42,9 +42,9 @@ import {
   deriveLedgerAccount,
   estimateDlmmDirectSwap,
   estimateDlmmRebalanceSwap,
-  getDlmmZapInBinArrays,
   type ZapInstructionsResponse,
 } from "../src";
+import { getDlmmZapInBinArrays } from "../src/helpers/dlmm";
 
 // The active bin is the middle of bin array 0, the only one these pools start with.
 const ACTIVE_ID = 35;
@@ -452,13 +452,8 @@ describe("DLMM zap range", () => {
       activeId: 6931,
       range: { minDeltaId: 1, maxDeltaId: 20 },
     },
-    {
-      inputSide: "X",
-      activeId: -6931,
-      range: { minDeltaId: -20, maxDeltaId: 20 },
-    },
   ]) {
-    it(`token ${inputSide} too small to swap for a range of ${range.minDeltaId}..${range.maxDeltaId} leaves the wallet's other token alone`, async () => {
+    it(`token ${inputSide} too small to swap for a range of ${range.minDeltaId}..${range.maxDeltaId} is rejected`, async () => {
       const lbPair = await createDlmmPoolWithRange(
         svm,
         admin,
@@ -467,29 +462,53 @@ describe("DLMM zap range", () => {
         activeId,
         { lowerBinId: activeId - 30, upperBinId: activeId + 30 },
       );
-      const [inputTokenMint, otherTokenMint] =
-        inputSide === "X" ? [tokenXMint, tokenYMint] : [tokenYMint, tokenXMint];
-      const otherTokenAccount = await getAssociatedTokenAddress(
-        otherTokenMint,
-        user.address,
-      );
-      const otherTokenBalance = getTokenBalance(svm, otherTokenAccount);
 
-      const result = await zapInDlmmDirect(
-        svm,
-        user,
-        inputTokenMint,
-        lbPair,
-        100n,
-        { range },
-        { disableJupiter: true },
+      await expect(
+        zapInDlmmDirect(
+          svm,
+          user,
+          inputSide === "X" ? tokenXMint : tokenYMint,
+          lbPair,
+          100n,
+          { range },
+          { disableJupiter: true },
+        ),
+      ).rejects.toThrow(
+        "Input amount is too small to swap to the token the range takes",
       );
-      await send(result);
-
-      expect(result.estimate.result.swapType).toBe(DlmmSwapType.NoSwap);
-      expect(getTokenBalance(svm, otherTokenAccount)).toBe(otherTokenBalance);
     });
   }
+
+  it("token X too small to swap for a range that takes both tokens is deposited alone", async () => {
+    const activeId = -6931;
+    const lbPair = await createDlmmPoolWithRange(
+      svm,
+      admin,
+      tokenXMint,
+      tokenYMint,
+      activeId,
+      { lowerBinId: activeId - 30, upperBinId: activeId + 30 },
+    );
+    const tokenYAccount = await getAssociatedTokenAddress(
+      tokenYMint,
+      user.address,
+    );
+    const tokenYBalance = getTokenBalance(svm, tokenYAccount);
+
+    const result = await zapInDlmmDirect(
+      svm,
+      user,
+      tokenXMint,
+      lbPair,
+      100n,
+      { range: { minDeltaId: -20, maxDeltaId: 20 } },
+      { disableJupiter: true },
+    );
+    await send(result);
+
+    expect(result.estimate.result.swapType).toBe(DlmmSwapType.NoSwap);
+    expect(getTokenBalance(svm, tokenYAccount)).toBe(tokenYBalance);
+  });
 
   for (const { activeId, amountIn } of [
     { activeId: ACTIVE_ID, amountIn: 1_500n },

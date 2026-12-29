@@ -411,12 +411,13 @@ export async function estimateDlmmProDirectSwap({
 
   const initialPoolQuote = quotePoolSwap(initialSwapAmount);
   const initialJupiterQuote = await getJupiterSwapQuote(initialSwapAmount);
-  if (!initialPoolQuote && !initialJupiterQuote) {
-    throw new Error(
-      `Failed to get swap quote for direct swap (${
-        isInputTokenX ? "X to Y" : "Y to X"
-      })`,
-    );
+  const isQuoted = initialPoolQuote !== null || initialJupiterQuote !== null;
+  const noQuoteError = `Failed to get swap quote for direct swap (${
+    isInputTokenX ? "X to Y" : "Y to X"
+  })`;
+  // Ranges that also take the input token can still work with a smaller swap
+  if (!isQuoted && needIn === 0n) {
+    throw new Error(noQuoteError);
   }
 
   if (
@@ -488,15 +489,18 @@ export async function estimateDlmmProDirectSwap({
       },
     );
   };
-  const estimate = toPoolEstimate(swapAmount);
-  if (tooLargeSwapAmount > amountIn) {
-    return estimate;
+  let estimate = toPoolEstimate(swapAmount);
+  if (tooLargeSwapAmount <= amountIn) {
+    // The output comes in whole units, so the first swap that is too large can still fund more
+    const nextEstimate = toPoolEstimate(tooLargeSwapAmount);
+    if (nextEstimate.result.multiplier > estimate.result.multiplier) {
+      estimate = nextEstimate;
+    }
   }
-  // The output comes in whole units, so the first swap that is too large can still fund more
-  const nextEstimate = toPoolEstimate(tooLargeSwapAmount);
-  return nextEstimate.result.multiplier > estimate.result.multiplier
-    ? nextEstimate
-    : estimate;
+  if (!isQuoted && estimate.result.multiplier === 0n) {
+    throw new Error(noQuoteError);
+  }
+  return estimate;
 }
 
 /**

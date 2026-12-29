@@ -557,6 +557,7 @@ export async function zapInDlmmProDirect(
   amountIn: bigint,
   ranges: DlmmProPositionRangeParameters[],
   options: ZapInDlmmProOptions = {},
+  config: ZapConfig = {},
 ): Promise<
   {
     nftMint: KeyPairSigner;
@@ -564,7 +565,7 @@ export async function zapInDlmmProDirect(
   } & ZapInstructionsResponse
 > {
   const rpc = createSvmRpc(svm);
-  const zap = new Zap(rpc);
+  const zap = new Zap(rpc, config);
 
   const estimate = await estimateDlmmProDirectSwap({
     user: user.address,
@@ -575,6 +576,7 @@ export async function zapInDlmmProDirect(
     swapSlippageBps: options.swapSlippageBps ?? 150,
     ranges,
     jupiterQuoteOptions: { maxAccounts: 50 },
+    config,
   });
 
   const params = await zap.getZapInDlmmProDirectParams({

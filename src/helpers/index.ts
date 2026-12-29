@@ -17,8 +17,23 @@ export {
   wrapSOLInstruction,
   filterOutCloseSplTokenAccountInstructions,
 } from "./token";
-export * from "./dlmm";
-export * from "./dlmmPro";
+export {
+  getLbPairState,
+  getBinArrayBitmapExtension,
+  getBitFromBinArrayIndexInBitmapExtension,
+  getNextBinArrayIndexWithLiquidity,
+  getDlmmTransferHookAccounts,
+  getDlmmRemainingAccounts,
+  createDlmmSwapPayload,
+  toProgramStrategyType,
+} from "./dlmm";
+export {
+  getDlmmProSwapInstruction,
+  getDlmmProTickArraysForSwap,
+  getDlmmProZapInTickArrays,
+  getDlmmProDepositTransferHookAccounts,
+  getDlmmProSwapTransferHookAccounts,
+} from "./dlmmPro";
 export * from "./token2022";
 export { getJupAndDammV2Quotes } from "./zapin/dammV2";
 export * from "./zapin/dlmmSwapCalculations";

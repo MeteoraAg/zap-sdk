@@ -33,6 +33,7 @@ import {
 import {
   DlmmProDirectSwapQuoteRoute,
   DlmmSwapType,
+  type ZapConfig,
   ZapInstructionsResponse,
 } from "../src/types";
 import type {
@@ -75,6 +76,8 @@ describe("Zap in DLMM Pro", () => {
 
   const zapInAmount = 1000000000n;
   const SMALL_AMOUNT = 1000n;
+  // The seeded pool takes about 64_000_000_000_000 of a token before its liquidity ends
+  const MORE_THAN_POOL_TAKES = 200_000_000_000_000n;
 
   afterEach(() => {
     if (restoreJupiterFetch) {
@@ -248,7 +251,8 @@ describe("Zap in DLMM Pro", () => {
       {
         legacy = false,
         amountIn = zapInAmount,
-      }: { legacy?: boolean; amountIn?: bigint } = {},
+        config,
+      }: { legacy?: boolean; amountIn?: bigint; config?: ZapConfig } = {},
     ) {
       mockJupiterLosing(inputSide);
       const inputMint = mintOf(inputSide);
@@ -265,6 +269,7 @@ describe("Zap in DLMM Pro", () => {
         amountIn,
         TWO_SIDED_RANGES,
         { getMinMultiplier: (multiplier) => multiplier },
+        config,
       );
       const estimate = result.estimate.result;
 
@@ -309,6 +314,28 @@ describe("Zap in DLMM Pro", () => {
       const { tickLowerId } = TWO_SIDED_RANGES[0];
       expect(estimate.currentTickId).toBeGreaterThanOrEqual(tickLowerId);
       expect(estimate.currentTickId).toBeLessThanOrEqual(-2);
+    });
+
+    it("zap in direct - tokenX into a two-sided position, when the pool cannot take half of the input", async () => {
+      await expectTwoSidedZapIn("X", {
+        amountIn: MORE_THAN_POOL_TAKES,
+        config: { disableJupiter: true },
+      });
+    });
+
+    it("zap in direct - tokenX into a single-sided tokenY position fails when the pool cannot take all of the input", async () => {
+      await expect(
+        zapInDlmmProDirect(
+          svm,
+          user,
+          tokenXMint,
+          pool,
+          MORE_THAN_POOL_TAKES,
+          [{ tickLowerId: -30, tickUpperId: -10, weight: 1 }],
+          {},
+          { disableJupiter: true },
+        ),
+      ).rejects.toThrow("Failed to get swap quote for direct swap (X to Y)");
     });
 
     // The instructions must also work for a client that sends legacy transactions without lookup tables.

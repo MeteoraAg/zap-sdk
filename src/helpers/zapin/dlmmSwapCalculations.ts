@@ -984,6 +984,7 @@ async function estimateDlmmDirectSwapCore({
  * @param params.config - Optional configuration for Jupiter API URL (default: https://api.jup.ag) and API key (default: empty string)
  * @returns DirectSwapEstimate with swap details and post-swap token amounts
  * @throws if failed to get both Jupiter and DLMM swap quotes
+ * @throws if the range takes only the other token and the input is too small to swap to it
  */
 export async function estimateDlmmDirectSwap({
   user,
@@ -1026,6 +1027,14 @@ export async function estimateDlmmDirectSwap({
     jupiterQuoteOptions,
     config,
   });
+
+  const otherSide = isInputTokenX ? DlmmSingleSided.Y : DlmmSingleSided.X;
+  if (singleSided === otherSide && result.swapType === DlmmSwapType.NoSwap) {
+    // The zap in would open an empty position
+    throw new Error(
+      "Input amount is too small to swap to the token the range takes",
+    );
+  }
 
   return {
     result,

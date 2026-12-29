@@ -59,8 +59,6 @@ import {
   createDammV2SwapPayload,
   getDlmmRemainingAccounts,
   getDlmmTransferHookAccounts,
-  getDlmmActiveIdAfterSwap,
-  getDlmmZapInBinArrays,
   createDlmmSwapPayload,
   getLbPairState,
   getOrCreateATAInstruction,
@@ -72,7 +70,6 @@ import {
   deriveDammV2PoolAuthority,
   deriveDlmmEventAuthority,
   deriveDlmmProEventAuthority,
-  getDlmmProBitmapExtension,
   getDlmmProDepositTransferHookAccounts,
   getDlmmProSwapInstruction,
   getDlmmProSwapTransferHookAccounts,
@@ -94,6 +91,11 @@ import {
   getCreateAtaInstructions,
   dedupeCreateAtaInstructions,
 } from "./helpers/token";
+import {
+  getDlmmActiveIdAfterSwap,
+  getDlmmZapInBinArrays,
+} from "./helpers/dlmm";
+import { getDlmmProBitmapExtension } from "./helpers/dlmmPro";
 import { isAccountOwnedBy, withRemainingAccounts } from "./helpers/common";
 import {
   AMOUNT_IN_DAMM_V2_OFFSET,
@@ -1582,7 +1584,7 @@ export class Zap {
    * @param params.favorXInActiveId - Whether to favor token X in the active bin
    * @param params.swapSlippageBps - Swap slippage vs the **quoted route**, not vs a fair input/output price. Validate `directSwapEstimate` / `outAmount` before send.
    * @param params.maxTransferAmountExtendPercentage - The percentage to extend the max transfer amount after the swap
-   * @param params.maxActiveBinSlippage - The maximum active bin slippage
+   * @param params.maxActiveBinSlippage - How many bins the active bin may move before the zap in. When the swap goes through the pool, this counts from the bin the swap ends in, so check the price impact of `directSwapEstimate.quote` separately
    * @param params.directSwapEstimate - The result from the direct swap estimate
    * @param params.singleSided - Optional `singleSided` from the `context` of the estimate
    * @returns The zap-in transaction parameters for a DLMM direct pool
@@ -1758,7 +1760,7 @@ export class Zap {
    * @param params.indirectSwapEstimate - The result from the indirect swap estimate
    * @param params.swapSlippageBps - The swap slippage tolerance in basis points
    * @param params.maxTransferAmountExtendPercentage - The percentage to extend the max transfer amount after the swap
-   * @param params.maxActiveBinSlippage - The maximum active bin slippage
+   * @param params.maxActiveBinSlippage - How many bins the active bin may move before the zap in
    * @param params.singleSided - Optional `singleSided` from the `context` of the estimate
    * @returns The zap-in transaction parameters for a DLMM indirect pool
    * @throws if input token mint matches either tokenX or tokenY in the pool
@@ -1946,7 +1948,7 @@ export class Zap {
    * @param params.activeId - The active bin ID
    * @param params.minDeltaId - The bin delta relative to the active bin for the lower bin position
    * @param params.maxDeltaId - The bin delta relative to the active bin for the upper bin position
-   * @param params.maxActiveBinSlippage - The maximum active bin slippage
+   * @param params.maxActiveBinSlippage - How many bins the active bin may be away from `activeId` at the zap in
    * @param params.favorXInActiveId - Whether to favor token X in the active bin
    * @param params.strategy - The liquidity distribution strategy
    * @param params.preInstructions - Instructions to run before the zap in, including the token accounts the Jupiter swaps need. Token account creation repeated here is removed
@@ -2406,7 +2408,8 @@ export class Zap {
       ({ accounts = [] }) => accounts.map(({ address }) => address),
     );
     const zapInitInstructions = initInstructions.filter(
-      ({ accounts }) => !rebalanceAccounts.includes(accounts[1].address),
+      ({ accounts: [, newAccount] }) =>
+        !rebalanceAccounts.includes(newAccount.address),
     );
 
     const zapInInstruction = await this.zapInDlmmForInitializedPosition({
