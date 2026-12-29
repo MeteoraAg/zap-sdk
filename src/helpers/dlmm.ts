@@ -212,7 +212,12 @@ export async function getDlmmZapInBinArrays(
   };
 }
 
-/** Returns no accounts and no slices when neither mint has a transfer hook. */
+/**
+ * Returns no accounts and no slices when neither mint has a transfer hook.
+ *
+ * @deprecated Use `getTransferHookAccounts` of the `DLMM` class. The accounts returned here do not
+ * fit a transfer hook whose accounts depend on the transfer.
+ */
 export async function getDlmmTransferHookAccounts(
   rpc: ZapRpc,
   lbPairState: LbPair,
@@ -266,13 +271,16 @@ export async function getDlmmRemainingAccounts(
     DLMM_PROGRAM_ADDRESS,
   );
 
-  const { remainingAccounts: transferHookAccounts, remainingAccountsInfo } =
-    await getDlmmTransferHookAccounts(rpc, lbPairState);
-
   const [oracle] = await deriveOracle(lbPair, DLMM_PROGRAM_ADDRESS);
   const [eventAuthority] = await deriveEventAuthority(DLMM_PROGRAM_ADDRESS);
 
   const dlmmClient = await DLMM.create(rpc, lbPair);
+  const { slices, accounts: transferHookAccounts } =
+    await dlmmClient.getTransferHookAccounts(
+      user.address,
+      swapForY ? "toPool" : "fromPool",
+      swapForY ? "fromPool" : "toPool",
+    );
   const binArrays = await dlmmClient.getBinArrayForSwap(swapForY, 5);
 
   return {
@@ -308,7 +316,7 @@ export async function getDlmmRemainingAccounts(
         role: AccountRole.WRITABLE,
       })),
     ],
-    remainingAccountsInfo,
+    remainingAccountsInfo: { slices },
   };
 }
 

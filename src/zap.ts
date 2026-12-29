@@ -58,7 +58,6 @@ import {
   getDammV2RemainingAccounts,
   createDammV2SwapPayload,
   getDlmmRemainingAccounts,
-  getDlmmTransferHookAccounts,
   createDlmmSwapPayload,
   getLbPairState,
   getOrCreateATAInstruction,
@@ -349,7 +348,8 @@ export class Zap {
       strategy,
     } = params;
 
-    const lbPairState = await getLbPairState(this.rpc, lbPair);
+    const dlmm = await DLMM.create(this.rpc, lbPair);
+    const lbPairState = dlmm.lbPair;
 
     const { tokenXMint, tokenYMint, reserveX, reserveY } = lbPairState;
 
@@ -368,8 +368,8 @@ export class Zap {
       tokenProgram: tokenYProgram,
     });
 
-    const { remainingAccounts, remainingAccountsInfo } =
-      await getDlmmTransferHookAccounts(this.rpc, lbPairState);
+    const { slices, accounts: transferHookAccounts } =
+      await dlmm.getTransferHookAccounts(user.address, "toPool", "toPool");
 
     const instruction = getZapInDlmmForInitializedPositionInstruction({
       ledger: await deriveLedgerAccount(user.address),
@@ -395,10 +395,10 @@ export class Zap {
       maxActiveBinSlippage,
       favorXInActiveId,
       strategy: toProgramStrategyType(strategy),
-      remainingAccountsInfo,
+      remainingAccountsInfo: { slices },
     });
     return withRemainingAccounts(instruction, [
-      ...remainingAccounts,
+      ...transferHookAccounts,
       ...binArrays,
     ]);
   }
@@ -430,7 +430,8 @@ export class Zap {
       strategy,
     } = params;
 
-    const lbPairState = await getLbPairState(this.rpc, lbPair);
+    const dlmm = await DLMM.create(this.rpc, lbPair);
+    const lbPairState = dlmm.lbPair;
 
     const { tokenXMint, tokenYMint, reserveX, reserveY } = lbPairState;
 
@@ -449,8 +450,8 @@ export class Zap {
       tokenProgram: tokenYProgram,
     });
 
-    const { remainingAccounts, remainingAccountsInfo } =
-      await getDlmmTransferHookAccounts(this.rpc, lbPairState);
+    const { slices, accounts: transferHookAccounts } =
+      await dlmm.getTransferHookAccounts(user.address, "toPool", "toPool");
 
     const instruction = getZapInDlmmForUninitializedPositionInstruction({
       ledger: await deriveLedgerAccount(user.address),
@@ -476,10 +477,10 @@ export class Zap {
       maxActiveBinSlippage,
       favorXInActiveId,
       strategy: toProgramStrategyType(strategy),
-      remainingAccountsInfo,
+      remainingAccountsInfo: { slices },
     });
     return withRemainingAccounts(instruction, [
-      ...remainingAccounts,
+      ...transferHookAccounts,
       ...binArrays,
     ]);
   }

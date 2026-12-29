@@ -53,6 +53,35 @@ const HOOK_PROGRAM_ADDRESS = address(
   "ComputeBudget111111111111111111111111111111",
 );
 
+// An account derived from the addresses of the source, the destination and the authority.
+const TRANSFER_ADDRESSES_META: ExtraAccountMeta = {
+  config: {
+    __kind: "ProgramPda",
+    seeds: [0, 2, 3].map((index) => ({ __kind: "AccountKey" as const, index })),
+  },
+  isSigner: false,
+  isWritable: false,
+};
+
+// An account derived from the owners of the source, at index 0, and the destination, at index 2, and
+// from the authority, at index 3.
+const TRANSFER_OWNERS_META: ExtraAccountMeta = {
+  config: {
+    __kind: "ProgramPda",
+    seeds: [
+      ...[0, 2].map((accountIndex) => ({
+        __kind: "AccountData" as const,
+        accountIndex,
+        dataIndex: 32,
+        length: 32,
+      })),
+      { __kind: "AccountKey", index: 3 },
+    ],
+  },
+  isSigner: false,
+  isWritable: false,
+};
+
 // The account in which a hook lists the extra accounts it needs.
 async function createExtraAccountMetaList(
   svm: LiteSVM,
@@ -109,7 +138,9 @@ describe("DLMM pool whose tokens have a transfer hook", () => {
       admin,
       HOOK_PROGRAM_ADDRESS,
     );
-    await createExtraAccountMetaList(svm, tokenXMint);
+    await createExtraAccountMetaList(svm, tokenXMint, [
+      TRANSFER_ADDRESSES_META,
+    ]);
     for (const mint of [tokenXMint, tokenYMint]) {
       for (const owner of [admin.address, user.address]) {
         await mintToken(
@@ -208,28 +239,28 @@ describe("DLMM pool whose tokens have a transfer hook", () => {
     await expectTwoSidedPosition(zapIn.position.address);
   });
 
-  it("zap out", async () => {
-    const userTokenY = await getAssociatedTokenAddress(
-      tokenYMint,
-      user.address,
-      TOKEN_2022_PROGRAM_ADDRESS,
-    );
-    const preTokenY = getTokenBalance(svm, userTokenY);
-
-    const zapOut = await zapOutDlmm(svm, user, tokenXMint, lbPair, amountIn);
+  it.each(["X", "Y"])("zap out of token %s to a new wallet", async (token) => {
+    const [inputMint, outputMint] =
+      token === "X" ? [tokenXMint, tokenYMint] : [tokenYMint, tokenXMint];
+    const newUser = await generateKpAndFund(svm);
+    const zapOut = await zapOutDlmm(svm, newUser, inputMint, lbPair, amountIn);
     // The zap out swaps what reaches the token account after it is built, up to `amountIn`.
-    svm.expireBlockhash();
     await mintToken(
       svm,
       admin,
-      tokenXMint,
+      inputMint,
       admin,
-      user.address,
+      newUser.address,
       TOKEN_2022_PROGRAM_ADDRESS,
     );
-    await send(zapOut, user);
+    await send(zapOut, newUser);
 
-    expect(getTokenBalance(svm, userTokenY)).toBeGreaterThan(preTokenY);
+    const userTokenOut = await getAssociatedTokenAddress(
+      outputMint,
+      newUser.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    expect(getTokenBalance(svm, userTokenOut)).toBeGreaterThan(0n);
   });
 });
 
@@ -324,22 +355,7 @@ describe("DLMM Pro pool whose tokens have a transfer hook", () => {
     let newUser: KeyPairSigner;
 
     beforeEach(async () => {
-      await createExtraAccountMetaList(svm, tokenYMint, [
-        {
-          config: {
-            __kind: "ProgramPda",
-            // The source is the account at index 0, the destination the one at index 2
-            seeds: [0, 2].map((accountIndex) => ({
-              __kind: "AccountData",
-              accountIndex,
-              dataIndex: 32,
-              length: 32,
-            })),
-          },
-          isSigner: false,
-          isWritable: false,
-        },
-      ]);
+      await createExtraAccountMetaList(svm, tokenYMint, [TRANSFER_OWNERS_META]);
       newUser = await generateKpAndFund(svm);
       await mintToken(
         svm,
