@@ -1,29 +1,39 @@
 import {
-  AddressLookupTableAccount,
-  AddressLookupTableProgram,
-  Connection,
-  PublicKey,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import BN from "bn.js";
-import {
-  GetJupiterQuoteParams,
-  JupiterQueryParams,
-  JupiterAddressLookupTableFields,
-  JupiterApiVersion,
-  JupiterBuildResponse,
-  JupiterInstruction,
-  JupiterInstructionLayout,
-  JupiterQuoteResponse,
-  JupiterSwapInstructionResponse,
-  JupiterSwapInstructions,
-  ZapConfig,
-} from "../types";
+  AccountRole,
+  address,
+  fetchAddressesForLookupTables,
+  getBase16Decoder,
+  getBase64Encoder,
+  upgradeRoleToSigner,
+  type AccountMeta,
+  type AccountSignerMeta,
+  type Address,
+  type AddressesByLookupTableAddress,
+  type Instruction,
+  type InstructionWithAccounts,
+  type InstructionWithData,
+  type ReadonlyUint8Array,
+  type TransactionSigner,
+} from "@solana/kit";
 import {
   DEFAULT_JUPITER_API_URL,
   DEFAULT_JUPITER_API_VERSION,
   JUPITER_INSTRUCTION_LAYOUTS,
 } from "../constants";
+import {
+  JupiterApiVersion,
+  type GetJupiterQuoteParams,
+  type JupiterAddressLookupTableFields,
+  type JupiterBuildResponse,
+  type JupiterInstruction,
+  type JupiterInstructionLayout,
+  type JupiterQueryParams,
+  type JupiterQuoteResponse,
+  type JupiterSwapInstructionResponse,
+  type JupiterSwapInstructions,
+  type ZapConfig,
+  type ZapRpc,
+} from "../types";
 import { isCreateAtaInstruction } from "./token";
 
 function resolveJupiterConfig(config?: ZapConfig): {
@@ -39,9 +49,9 @@ function resolveJupiterConfig(config?: ZapConfig): {
 }
 
 export function getJupiterInstructionLayout(
-  data: Buffer,
+  data: ReadonlyUint8Array,
 ): JupiterInstructionLayout {
-  const discriminator = data.subarray(0, 8).toString("hex");
+  const discriminator = getBase16Decoder().decode(data.subarray(0, 8));
   const layout = JUPITER_INSTRUCTION_LAYOUTS[discriminator];
   if (!layout) {
     throw new Error(
@@ -66,15 +76,13 @@ function isJupiterBuildResponse(
  */
 function isJupiterSwapInstructionForUser(
   swapInstruction: JupiterInstruction,
-  user: PublicKey,
+  user: Address,
 ): boolean {
   const layout = getJupiterInstructionLayout(
-    Buffer.from(swapInstruction.data, "base64"),
+    getBase64Encoder().encode(swapInstruction.data),
   );
   const authority = swapInstruction.accounts[layout.userTransferAuthorityIndex];
-  return (
-    authority !== undefined && new PublicKey(authority.pubkey).equals(user)
-  );
+  return authority?.pubkey === user;
 }
 
 function jupiterHeaders(apiKey: string, json: boolean): Record<string, string> {
@@ -90,8 +98,8 @@ function toSearchParams(params: GetJupiterQuoteParams): URLSearchParams {
   for (const [name, value] of Object.entries(params.queryParams ?? {})) {
     searchParams.set(name, value.toString());
   }
-  searchParams.set("inputMint", params.inputMint.toString());
-  searchParams.set("outputMint", params.outputMint.toString());
+  searchParams.set("inputMint", params.inputMint);
+  searchParams.set("outputMint", params.outputMint);
   searchParams.set("amount", params.amount.toString());
   return searchParams;
 }
@@ -125,7 +133,7 @@ async function fetchJupiterBuildV2(
 ): Promise<JupiterBuildResponse | null> {
   const { url: baseUrl, apiKey } = resolveJupiterConfig(config);
   const searchParams = toSearchParams(params);
-  searchParams.set("taker", params.user.toString());
+  searchParams.set("taker", params.user);
   const url = `${baseUrl}/swap/v2/build?${searchParams.toString()}`;
 
   try {
@@ -170,7 +178,7 @@ export async function getJupiterQuote(
 }
 
 async function fetchJupiterSwapInstructionV1(
-  userPublicKey: PublicKey,
+  user: Address,
   quoteResponse: JupiterQuoteResponse,
   config?: ZapConfig,
 ): Promise<JupiterSwapInstructionResponse> {
@@ -178,7 +186,7 @@ async function fetchJupiterSwapInstructionV1(
   const url = `${baseUrl}/swap/v1/swap-instructions`;
 
   const requestBody = {
-    userPublicKey: userPublicKey.toString(),
+    userPublicKey: user,
     quoteResponse,
   };
 
@@ -206,18 +214,18 @@ async function fetchJupiterSwapInstructionV1(
 /**
  * Get the Jupiter swap instructions for a quote.
  * - v1: `POST /swap/v1/swap-instructions`.
- * - v2: returns `quoteResponse` as is. It must be a `GET /swap/v2/build` response built for `userPublicKey`,
+ * - v2: returns `quoteResponse` as is. It must be a `GET /swap/v2/build` response built for `user`,
  *   so the executed swap is the quoted one.
- * Throws when the request fails, or under v2 when `quoteResponse` has no swap instructions built for `userPublicKey`.
+ * Throws when the request fails, or under v2 when `quoteResponse` has no swap instructions built for `user`.
  */
 export async function getJupiterSwapInstruction(
-  userPublicKey: PublicKey,
+  user: Address,
   quoteResponse: JupiterQuoteResponse,
   config?: ZapConfig,
 ): Promise<JupiterSwapInstructions> {
   const { version } = resolveJupiterConfig(config);
   if (version === JupiterApiVersion.V1) {
-    return fetchJupiterSwapInstructionV1(userPublicKey, quoteResponse, config);
+    return fetchJupiterSwapInstructionV1(user, quoteResponse, config);
   }
 
   if (!isJupiterBuildResponse(quoteResponse)) {
@@ -225,14 +233,9 @@ export async function getJupiterSwapInstruction(
       "Jupiter quote has no swap instructions, get the quote with getJupiterQuote under Jupiter API v2",
     );
   }
-  if (
-    !isJupiterSwapInstructionForUser(
-      quoteResponse.swapInstruction,
-      userPublicKey,
-    )
-  ) {
+  if (!isJupiterSwapInstructionForUser(quoteResponse.swapInstruction, user)) {
     throw new Error(
-      `Jupiter quote swap instructions are not built for ${userPublicKey.toBase58()}`,
+      `Jupiter quote swap instructions are not built for ${user}`,
     );
   }
   return quoteResponse;
@@ -244,8 +247,8 @@ export async function getJupiterSwapInstruction(
  */
 function isQuoteMatchesSwap(
   quoteResponse: JupiterQuoteResponse,
-  user: PublicKey,
-  amount: BN,
+  user: Address,
+  amount: bigint,
 ): boolean {
   if (quoteResponse.inAmount !== amount.toString()) {
     return false;
@@ -256,106 +259,53 @@ function isQuoteMatchesSwap(
   return true;
 }
 
-const ACTIVE_LOOKUP_TABLE_DEACTIVATION_SLOT = BigInt("0xffffffffffffffff");
-
-/**
- * Build lookup table accounts from Jupiter v2's `addressesByLookupTableAddress` without an RPC call.
- * Only `key` and `state.addresses` are real. The other state fields are placeholders, because
- * `compileToV0Message` does not read them, so `isActive()` on the result does not reflect the chain.
- */
-export function toAddressLookupTableAccounts(
-  addressesByLookupTableAddress: Record<string, string[]> | null,
-): AddressLookupTableAccount[] {
-  return Object.entries(addressesByLookupTableAddress ?? {}).map(
-    ([key, addresses]) =>
-      new AddressLookupTableAccount({
-        key: new PublicKey(key),
-        state: {
-          addresses: addresses.map((address) => new PublicKey(address)),
-          deactivationSlot: ACTIVE_LOOKUP_TABLE_DEACTIVATION_SLOT,
-          lastExtendedSlot: 0,
-          lastExtendedSlotStartIndex: 0,
-        },
-      }),
-  );
-}
-
-/**
- * Fetch lookup table accounts by address with one RPC call. Used for Jupiter v1, which returns
- * only `addressLookupTableAddresses`.
- * Throws when a table does not exist or is not owned by the address lookup table program.
- */
-async function fetchAddressLookupTableAccounts(
-  connection: Connection,
-  addresses: string[],
-): Promise<AddressLookupTableAccount[]> {
-  if (addresses.length === 0) {
-    return [];
-  }
-
-  const keys = addresses.map((address) => new PublicKey(address));
-  const accounts = await connection.getMultipleAccountsInfo(keys);
-
-  return keys.map((key, i) => {
-    const account = accounts[i];
-    if (
-      !account ||
-      !account.owner.equals(AddressLookupTableProgram.programId)
-    ) {
-      throw new Error(`Address lookup table not found: ${key.toBase58()}`);
-    }
-    return new AddressLookupTableAccount({
-      key,
-      state: AddressLookupTableAccount.deserialize(account.data),
-    });
-  });
-}
-
-/** Merge lookup table lists, keeping the first occurrence of each table key. */
-export function mergeAddressLookupTableAccounts(
-  ...lists: AddressLookupTableAccount[][]
-): AddressLookupTableAccount[] {
-  const merged = new Map<string, AddressLookupTableAccount>();
-  for (const table of lists.flat()) {
-    const key = table.key.toBase58();
-    if (!merged.has(key)) {
-      merged.set(key, table);
-    }
-  }
-  return [...merged.values()];
-}
-
 /**
  * Resolve the lookup tables a Jupiter swap instruction needs.
- * - v2 (`addressesByLookupTableAddress`): built from the response, no RPC call.
- * - v1 (`addressLookupTableAddresses` only): fetched with one RPC call.
- * Returns an empty array when the response carries neither.
+ * - v2 (`addressesByLookupTableAddress`): taken from the response, no RPC call.
+ * - v1 (`addressLookupTableAddresses` only): fetched with one RPC call. Throws when a table does not exist.
+ * Returns an empty object when the response carries neither.
  */
-export async function getJupiterAddressLookupTableAccounts(
-  connection: Connection,
+export async function getJupiterAddressesByLookupTableAddress(
+  rpc: ZapRpc,
   response: JupiterAddressLookupTableFields,
-): Promise<AddressLookupTableAccount[]> {
+): Promise<AddressesByLookupTableAddress> {
   if (response.addressesByLookupTableAddress) {
-    return toAddressLookupTableAccounts(response.addressesByLookupTableAddress);
+    return response.addressesByLookupTableAddress as AddressesByLookupTableAddress;
   }
-  return fetchAddressLookupTableAccounts(
-    connection,
-    response.addressLookupTableAddresses ?? [],
+  return fetchAddressesForLookupTables(
+    (response.addressLookupTableAddresses ?? []).map((table) => address(table)),
+    rpc,
   );
 }
 
-export function toTransactionInstruction(
+function toAccountMeta(
+  { pubkey, isSigner, isWritable }: JupiterInstruction["accounts"][number],
+  user: TransactionSigner,
+): AccountMeta | AccountSignerMeta {
+  const role = isWritable ? AccountRole.WRITABLE : AccountRole.READONLY;
+  if (!isSigner) {
+    return { address: address(pubkey), role };
+  }
+  const signerRole = upgradeRoleToSigner(role);
+  return pubkey === user.address
+    ? { address: user.address, role: signerRole, signer: user }
+    : { address: address(pubkey), role: signerRole };
+}
+
+/** Converts a Jupiter instruction, with `user` attached to the accounts it signs for. */
+export function toInstruction(
   instruction: JupiterInstruction,
-): TransactionInstruction {
-  return new TransactionInstruction({
-    keys: instruction.accounts.map((item) => ({
-      pubkey: new PublicKey(item.pubkey),
-      isSigner: item.isSigner,
-      isWritable: item.isWritable,
-    })),
-    programId: new PublicKey(instruction.programId),
-    data: Buffer.from(instruction.data, "base64"),
-  });
+  user: TransactionSigner,
+): Instruction &
+  InstructionWithAccounts<readonly (AccountMeta | AccountSignerMeta)[]> &
+  InstructionWithData<ReadonlyUint8Array> {
+  return {
+    programAddress: address(instruction.programId),
+    accounts: instruction.accounts.map((account) =>
+      toAccountMeta(account, user),
+    ),
+    data: getBase64Encoder().encode(instruction.data),
+  };
 }
 
 /**
@@ -364,8 +314,8 @@ export function toTransactionInstruction(
  * Jupiter's other setup instructions wrap SOL and are left out, because the zap wraps SOL itself.
  */
 export function getJupiterCreateAtaInstructions(
-  setupInstructions: TransactionInstruction[],
-): TransactionInstruction[] {
+  setupInstructions: Instruction[],
+): Instruction[] {
   return setupInstructions.filter(isCreateAtaInstruction);
 }
 
@@ -378,27 +328,27 @@ export function getJupiterCreateAtaInstructions(
  * Throws when the quote does not match the swap, or when the quote, swap instruction or lookup tables cannot be fetched.
  */
 export async function buildJupiterSwapTransaction(
-  connection: Connection,
-  user: PublicKey,
-  inputMint: PublicKey,
-  outputMint: PublicKey,
-  amount: BN,
+  rpc: ZapRpc,
+  user: TransactionSigner,
+  inputMint: Address,
+  outputMint: Address,
+  amount: bigint,
   slippageBps: number,
   jupiterQuoteResponse?: JupiterQuoteResponse,
   config?: ZapConfig,
   jupiterQuoteOptions?: JupiterQueryParams,
 ): Promise<{
-  instruction: TransactionInstruction;
-  setupInstructions: TransactionInstruction[];
-  addressLookupTableAccounts: AddressLookupTableAccount[];
+  instruction: Instruction;
+  setupInstructions: Instruction[];
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
   quoteResponse: JupiterQuoteResponse;
 }> {
   if (
     jupiterQuoteResponse &&
-    !isQuoteMatchesSwap(jupiterQuoteResponse, user, amount)
+    !isQuoteMatchesSwap(jupiterQuoteResponse, user.address, amount)
   ) {
     throw new Error(
-      `Jupiter quote does not match the swap of ${amount.toString()} by ${user.toBase58()} (quoted inAmount ${jupiterQuoteResponse.inAmount})`,
+      `Jupiter quote does not match the swap of ${amount} by ${user.address} (quoted inAmount ${jupiterQuoteResponse.inAmount})`,
     );
   }
 
@@ -409,7 +359,7 @@ export async function buildJupiterSwapTransaction(
         inputMint,
         outputMint,
         amount,
-        user,
+        user: user.address,
         queryParams: { slippageBps, ...jupiterQuoteOptions },
       },
       config,
@@ -417,31 +367,30 @@ export async function buildJupiterSwapTransaction(
 
   if (!quoteResponse) {
     throw new Error(
-      `Failed to get Jupiter quote for swap from ${inputMint.toBase58()} to ${outputMint.toBase58()}`,
+      `Failed to get Jupiter quote for swap from ${inputMint} to ${outputMint}`,
     );
   }
 
   const swapInstructionResponse = await getJupiterSwapInstruction(
-    user,
+    user.address,
     quoteResponse,
     config,
   );
-  const instruction = toTransactionInstruction(
+  const instruction = toInstruction(
     swapInstructionResponse.swapInstruction,
+    user,
   );
   const setupInstructions = swapInstructionResponse.setupInstructions.map(
-    toTransactionInstruction,
+    (setupInstruction) => toInstruction(setupInstruction, user),
   );
 
-  const addressLookupTableAccounts = await getJupiterAddressLookupTableAccounts(
-    connection,
-    swapInstructionResponse,
-  );
+  const addressesByLookupTableAddress =
+    await getJupiterAddressesByLookupTableAddress(rpc, swapInstructionResponse);
 
   return {
     instruction,
     setupInstructions,
-    addressLookupTableAccounts,
+    addressesByLookupTableAddress,
     quoteResponse,
   };
 }

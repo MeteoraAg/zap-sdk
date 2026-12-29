@@ -1,17 +1,17 @@
 {
   "compilerOptions": {
-    "typeRoots": ["./node_modules/@types"],
-    "forceConsistentCasingInFileNames": true,
+    "target": "ES2020",
+    "lib": ["ES2020"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "resolveJsonModule": true,
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "lib": ["es2015"],
-    "module": "commonjs",
-    "target": "es6",
-    "esModuleInterop": true,
-    "resolveJsonModule": true,
-    "noEmit": true,
+    "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
-    "types": ["mocha", "chai"]
-  }
+    "noEmit": true
+  },
+  "exclude": ["node_modules", "dist", "scripts"]
 }

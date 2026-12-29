@@ -1,11 +1,10 @@
 import {
-  Connection,
-  PublicKey,
-  Transaction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
-import BN from "bn.js";
+  address,
+  createSolanaRpc,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
 import { Zap } from "../src/zap";
 import {
   getJupiterQuote,
@@ -13,37 +12,40 @@ import {
   getTokenProgramFromMint,
   wrapSOLInstruction,
 } from "../src/helpers";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
 import {
-  createTransferCheckedInstruction,
-  getAssociatedTokenAddressSync,
-  NATIVE_MINT,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
+  findAssociatedTokenPda,
+  getTransferCheckedInstruction,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
 import { JUPITER_API_KEY, JUPITER_API_URL, RPC_URL } from "./constants";
-import { loadKeypairFromEnv, signV0Transaction } from "./helpers";
+import {
+  buildV0TransactionMessage,
+  loadKeypairFromEnv,
+  sendAndConfirmTransaction,
+  simulateTransaction,
+} from "./helpers";
 
 async function main() {
-  const connection = new Connection(RPC_URL);
+  const rpc = createSolanaRpc(RPC_URL);
 
-  const wallet = loadKeypairFromEnv();
-  console.log(`Using wallet: ${wallet.publicKey.toString()}`);
+  const wallet = await loadKeypairFromEnv();
+  console.log(`Using wallet: ${wallet.address}`);
 
-  const anotherWallet = loadKeypairFromEnv("ANOTHER_SECRET_KEY_PATH");
-  console.log(`Using another wallet: ${anotherWallet.publicKey.toString()}`);
+  const anotherWallet = await loadKeypairFromEnv("ANOTHER_SECRET_KEY_PATH");
+  console.log(`Using another wallet: ${anotherWallet.address}`);
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
 
-  const inputMint = new PublicKey(
+  const inputMint: Address = address(
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   );
-  const outputMint = new PublicKey(
-    "So11111111111111111111111111111111111111112",
-  );
+  const outputMint = address("So11111111111111111111111111111111111111112");
 
-  const swapAmount = new BN(1000000);
+  const swapAmount = 1_000_000n;
 
   try {
     console.log("Getting quote from Jupiter API...");
@@ -52,7 +54,7 @@ async function main() {
         inputMint,
         outputMint,
         amount: swapAmount,
-        user: wallet.publicKey,
+        user: wallet.address,
         queryParams: { maxAccounts: 40, slippageBps: 50 },
       },
       {
@@ -66,7 +68,7 @@ async function main() {
 
     console.log("Getting swap instruction from Jupiter API...");
     const swapInstructionResponse = await getJupiterSwapInstruction(
-      wallet.publicKey,
+      wallet.address,
       quoteResponse,
       {
         jupiterApiUrl: JUPITER_API_URL,
@@ -74,88 +76,79 @@ async function main() {
       },
     );
     // console.log(swapInstructionResponse);
-    const { blockhash, lastValidBlockHeight } =
-      await connection.getLatestBlockhash();
+    const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
 
-    const inputTokenProgram = await getTokenProgramFromMint(
-      connection,
-      inputMint,
-    );
+    const inputTokenProgram = await getTokenProgramFromMint(rpc, inputMint);
 
-    const outputTokenProgram = await getTokenProgramFromMint(
-      connection,
-      outputMint,
-    );
+    const outputTokenProgram = await getTokenProgramFromMint(rpc, outputMint);
 
-    const inputTokenAccount = getAssociatedTokenAddressSync(
-      inputMint,
-      wallet.publicKey,
-      true,
-      inputTokenProgram,
-    );
+    const [inputTokenAccount] = await findAssociatedTokenPda({
+      mint: inputMint,
+      owner: wallet.address,
+      tokenProgram: inputTokenProgram,
+    });
 
-    const transaction = new Transaction();
+    const instructions: Instruction[] = [];
 
     // simulate action (can be claim fee or remove liquidity etc.)
-    if (!inputMint.equals(NATIVE_MINT)) {
-      const sourceTokenAccount = getAssociatedTokenAddressSync(
-        inputMint,
-        anotherWallet.publicKey,
-        true,
-        inputTokenProgram,
+    if (inputMint !== NATIVE_MINT) {
+      const [sourceTokenAccount] = await findAssociatedTokenPda({
+        mint: inputMint,
+        owner: anotherWallet.address,
+        tokenProgram: inputTokenProgram,
+      });
+
+      const transferIx = getTransferCheckedInstruction(
+        {
+          source: sourceTokenAccount,
+          mint: inputMint,
+          destination: inputTokenAccount,
+          authority: anotherWallet,
+          amount: swapAmount,
+          decimals: 6,
+        },
+        { programAddress: inputTokenProgram },
       );
 
-      const transferIx = createTransferCheckedInstruction(
-        sourceTokenAccount,
-        inputMint,
-        inputTokenAccount,
-        anotherWallet.publicKey,
-        BigInt(swapAmount.toString()),
-        6,
-        [],
-        inputTokenProgram,
-      );
-
-      transaction.add(transferIx);
+      instructions.push(transferIx);
     } else {
       const wrapInstructions = wrapSOLInstruction(
-        wallet.publicKey,
+        wallet,
         inputTokenAccount,
-        BigInt(swapAmount.toString()),
-        TOKEN_PROGRAM_ID,
+        swapAmount,
+        TOKEN_PROGRAM_ADDRESS,
       );
 
-      transaction.add(...wrapInstructions);
+      instructions.push(...wrapInstructions);
     }
 
     const zapOutTx = await zap.zapOutThroughJupiter({
-      user: wallet.publicKey,
+      user: wallet,
       inputMint,
       outputMint,
       inputTokenProgram,
       outputTokenProgram,
       jupiterSwapResponse: swapInstructionResponse,
-      maxSwapAmount: new BN(swapAmount.toString()),
+      maxSwapAmount: swapAmount,
       percentageToZapOut: 100,
     });
 
-    const versionedTransaction = new VersionedTransaction(
-      new TransactionMessage({
-        payerKey: wallet.publicKey,
-        recentBlockhash: blockhash,
-        instructions: [...transaction.instructions, ...zapOutTx.instructions],
-      }).compileToV0Message(zapOutTx.addressLookupTableAccounts),
+    const versionedTransaction = await signTransactionMessageWithSigners(
+      buildV0TransactionMessage({
+        payer: wallet,
+        latestBlockhash,
+        instructions: [...instructions, ...zapOutTx.instructions],
+        addressesByLookupTableAddress: zapOutTx.addressesByLookupTableAddress,
+      }),
     );
-    signV0Transaction(versionedTransaction, [wallet, anotherWallet]);
 
-    const simulate = await connection.simulateTransaction(versionedTransaction);
+    const simulate = await simulateTransaction(rpc, versionedTransaction);
     console.log(simulate.value.logs);
 
     console.log("Sending zap transaction...");
-    const signature = await connection.sendTransaction(versionedTransaction);
-    await connection.confirmTransaction(
-      { signature, blockhash, lastValidBlockHeight },
-      "confirmed",
+    const signature = await sendAndConfirmTransaction(
+      rpc,
+      versionedTransaction,
     );
 
     console.log(`Zap transaction sent: ${signature}`);

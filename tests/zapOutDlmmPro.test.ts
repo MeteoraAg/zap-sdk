@@ -1,7 +1,6 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { type Address, type KeyPairSigner } from "@solana/kit";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { expect } from "chai";
 
 import {
   startSvm,
@@ -12,28 +11,29 @@ import {
   getTokenBalance,
   setupDlmmProPoolAndRemoveLiquidity,
   zapOutDlmmPro,
+  getAssociatedTokenAddress,
 } from "./helpers";
 
 describe("Zap out DLMM Pro", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenXMint: PublicKey;
-  let tokenYMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
+  let tokenYMint: Address;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenXMint = createToken(svm, admin, admin.publicKey, null);
-    tokenYMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenXMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, admin.publicKey);
+    tokenXMint = await createToken(svm, admin, admin.address, null);
+    tokenYMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenXMint, admin, admin.address);
+    await mintToken(svm, admin, tokenYMint, admin, admin.address);
 
-    mintToken(svm, admin, tokenXMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, user.publicKey);
+    await mintToken(svm, admin, tokenXMint, admin, user.address);
+    await mintToken(svm, admin, tokenYMint, admin, user.address);
   });
 
   for (const direction of ["x->y", "y->x"] as const) {
@@ -42,55 +42,57 @@ describe("Zap out DLMM Pro", () => {
         direction === "x->y"
           ? [tokenXMint, tokenYMint]
           : [tokenYMint, tokenXMint];
-      const { pool, removeLiquidityTx, estimatedAmountIn, estimatedAmountOut } =
-        await setupDlmmProPoolAndRemoveLiquidity(
-          svm,
-          admin,
-          user,
-          tokenXMint,
-          tokenYMint,
-          inputTokenMint,
-        );
-
-      const userTokenInAccount = getAssociatedTokenAddressSync(
+      const {
+        pool,
+        removeLiquidityIxs,
+        estimatedAmountIn,
+        estimatedAmountOut,
+      } = await setupDlmmProPoolAndRemoveLiquidity(
+        svm,
+        admin,
+        user,
+        tokenXMint,
+        tokenYMint,
         inputTokenMint,
-        user.publicKey,
       );
-      const userTokenOutAccount = getAssociatedTokenAddressSync(
+
+      const userTokenInAccount = await getAssociatedTokenAddress(
+        inputTokenMint,
+        user.address,
+      );
+      const userTokenOutAccount = await getAssociatedTokenAddress(
         outputTokenMint,
-        user.publicKey,
+        user.address,
       );
       const preUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
       const preUserTokenOutBalance = getTokenBalance(svm, userTokenOutAccount);
 
       const zapOutTx = await zapOutDlmmPro(
         svm,
-        user.publicKey,
+        user,
         inputTokenMint,
         pool,
         estimatedAmountIn,
       );
 
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
-        [...removeLiquidityTx.instructions, ...zapOutTx.instructions],
-        zapOutTx.addressLookupTableAccounts,
-        [user],
+        [...removeLiquidityIxs, ...zapOutTx.instructions],
+        zapOutTx.addressesByLookupTableAddress,
+        user,
       );
 
       const postUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
       const postUserTokenOutBalance = getTokenBalance(svm, userTokenOutAccount);
 
       // 100% of the removed input token is swapped, so the input balance must equal the starting balance.
-      expect(postUserTokenInBalance.toString()).to.equal(
+      expect(postUserTokenInBalance.toString()).toBe(
         preUserTokenInBalance.toString(),
       );
       // The swap pays out on top of the output token the removal itself returns.
       expect(
-        postUserTokenOutBalance
-          .sub(preUserTokenOutBalance)
-          .gt(estimatedAmountOut),
-      ).to.be.true;
+        postUserTokenOutBalance - preUserTokenOutBalance > estimatedAmountOut,
+      ).toBe(true);
     });
   }
 });

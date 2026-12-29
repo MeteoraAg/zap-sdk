@@ -1,3 +1,4 @@
+import type { Address } from "@solana/kit";
 import DLMM, {
   BinArrayAccount,
   BinLiquidity,
@@ -20,29 +21,26 @@ import {
   JupiterQueryParams,
   ZapConfig,
 } from "../../types";
-import { PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
 import Decimal from "decimal.js";
 import { getJupiterQuote } from "../jupiter";
-import invariant from "invariant";
 
 // Constants
 const TOLERANCE = new Decimal(0.0001); // 0.01%
 const BINARY_SEARCH_MAX_ITERATIONS = 20;
-const BINARY_SEARCH_MIN_DELTA = new BN(1000);
+const BINARY_SEARCH_MIN_DELTA = 1000n;
 const SWAP_BIN_ARRAY_COUNT = 4;
 
 interface BinAmountDistribution {
   binId: number;
-  amountX: BN;
-  amountY: BN;
+  amountX: bigint;
+  amountY: bigint;
   price: string;
 }
 
 interface EstimateDlmmDirectSwapCoreParams {
-  user: PublicKey;
-  tokenXAmount: BN;
-  tokenYAmount: BN;
+  user: Address;
+  tokenXAmount: bigint;
+  tokenYAmount: bigint;
   dlmm: DLMM;
   swapSlippageBps: number;
   minDeltaId: number;
@@ -58,8 +56,8 @@ function getBinAmountDistribution(
   activeBin: BinLiquidity,
   minBinId: number,
   maxBinId: number,
-  tokenXAmount: BN,
-  tokenYAmount: BN,
+  tokenXAmount: bigint,
+  tokenYAmount: bigint,
   bins: BinLiquidity[],
   strategy: StrategyType,
 ): BinAmountDistribution[] {
@@ -86,10 +84,9 @@ function getBinAmountDistribution(
       price: bin.price,
     }));
 
-  invariant(
-    binAmountDistribution.length === amountDistribution.length,
-    "binAmountDistribution length mismatch",
-  );
+  if (binAmountDistribution.length !== amountDistribution.length) {
+    throw new Error("binAmountDistribution length mismatch");
+  }
 
   return binAmountDistribution;
 }
@@ -125,19 +122,19 @@ function calculateValueRatio(
  * Fast estimation of swap output for binary search iterations
  * Uses the effective rate from an actual quote (which already includes slippage/fees)
  */
-function estimateSwapOutput(inAmount: BN, effectiveRate: Decimal): BN {
+function estimateSwapOutput(inAmount: bigint, effectiveRate: Decimal): bigint {
   const inAmountDecimal = new Decimal(inAmount.toString());
   const estimatedOutput = inAmountDecimal.mul(effectiveRate);
 
-  return new BN(estimatedOutput.floor().toString());
+  return BigInt(estimatedOutput.floor().toFixed());
 }
 
 async function getBestSwapQuoteJupiterDlmm(
   dlmm: DLMM,
-  user: PublicKey,
-  inMint: PublicKey,
-  outMint: PublicKey,
-  inAmount: BN,
+  user: Address,
+  inMint: Address,
+  outMint: Address,
+  inAmount: bigint,
   swapSlippageBps: number,
   swapForY: boolean,
   binArrays: BinArrayAccount[],
@@ -149,7 +146,7 @@ async function getBestSwapQuoteJupiterDlmm(
     dlmmQuoteResult = dlmm.swapQuote(
       inAmount,
       swapForY,
-      new BN(swapSlippageBps),
+      swapSlippageBps,
       binArrays,
     );
   } catch (error) {
@@ -175,8 +172,8 @@ async function getBestSwapQuoteJupiterDlmm(
   // normalizing the quote interface
   const jupiterQuote = jupiterQuoteResult
     ? {
-        inAmount: new BN(jupiterQuoteResult.inAmount),
-        outAmount: new BN(jupiterQuoteResult.outAmount),
+        inAmount: BigInt(jupiterQuoteResult.inAmount),
+        outAmount: BigInt(jupiterQuoteResult.outAmount),
         route: DlmmDirectSwapQuoteRoute.Jupiter as const,
         originalQuote: jupiterQuoteResult,
       }
@@ -194,34 +191,34 @@ async function getBestSwapQuoteJupiterDlmm(
   if (!dlmmQuote) return jupiterQuote;
   if (!jupiterQuote) return dlmmQuote;
 
-  return jupiterQuote.outAmount.gt(dlmmQuote.outAmount)
+  return jupiterQuote.outAmount > dlmmQuote.outAmount
     ? jupiterQuote
     : dlmmQuote;
 }
 
 function calculateInitialSwapEstimate(
-  tokenXAmount: BN,
-  tokenYAmount: BN,
+  tokenXAmount: bigint,
+  tokenYAmount: bigint,
   currentPrice: Decimal,
-): BN {
+): bigint {
   const valueX = new Decimal(tokenXAmount.toString()).mul(currentPrice);
   const valueY = new Decimal(tokenYAmount.toString());
 
   const diff = valueX.sub(valueY);
 
   if (diff.abs().div(valueX.add(valueY)).lt(TOLERANCE)) {
-    return new BN(0);
+    return 0n;
   }
 
   // Handle negative case (Y side has excess), should not happen as we already checked the trade direction
   if (diff.lte(0)) {
-    return new BN(0);
+    return 0n;
   }
 
   const swapValue = diff.div(2);
   const swapAmount = swapValue.div(currentPrice);
 
-  return new BN(swapAmount.floor().toString());
+  return BigInt(swapAmount.floor().toFixed());
 }
 
 function binarySearchRefineDirectSwapAmount(
@@ -231,8 +228,8 @@ function binarySearchRefineDirectSwapAmount(
   initialMaxBinId: number,
   minDeltaId: number,
   maxDeltaId: number,
-  tokenXAmount: BN,
-  tokenYAmount: BN,
+  tokenXAmount: bigint,
+  tokenYAmount: bigint,
   bins: BinLiquidity[],
   strategy: StrategyType,
   initialEffectiveSwapRate: Decimal,
@@ -240,11 +237,10 @@ function binarySearchRefineDirectSwapAmount(
   initialRoute: DlmmDirectSwapQuoteRoute,
   swapSlippageBps: number,
   binArrayForSwap: BinArrayAccount[],
-): BN {
-  let left = new BN(0);
+): bigint {
+  let left = 0n;
   let right = swapDirection === DlmmSwapType.XToY ? tokenXAmount : tokenYAmount;
-  let best = left.add(right).div(new BN(2));
-  const swapSlippageBpsBn = new BN(swapSlippageBps);
+  let best = (left + right) / 2n;
   let effectiveSwapRate = initialEffectiveSwapRate;
   let activeBin = initialActiveBin;
   let minBinId = initialMinBinId;
@@ -252,10 +248,10 @@ function binarySearchRefineDirectSwapAmount(
   let route = initialRoute;
 
   for (let i = 0; i < BINARY_SEARCH_MAX_ITERATIONS; i++) {
-    const mid = left.add(right).div(new BN(2));
+    const mid = (left + right) / 2n;
 
     // Stop if search space is too small
-    if (right.sub(left).lte(BINARY_SEARCH_MIN_DELTA)) {
+    if (right - left <= BINARY_SEARCH_MIN_DELTA) {
       best = mid;
       break;
     }
@@ -266,7 +262,7 @@ function binarySearchRefineDirectSwapAmount(
         const dlmmQuote = dlmm.swapQuote(
           mid,
           swapDirection === DlmmSwapType.XToY,
-          swapSlippageBpsBn,
+          swapSlippageBps,
           binArrayForSwap,
         );
         effectiveSwapRate = new Decimal(dlmmQuote.minOutAmount.toString()).div(
@@ -300,12 +296,12 @@ function binarySearchRefineDirectSwapAmount(
     const estimatedOutput = estimateSwapOutput(mid, effectiveSwapRate);
     const postSwapX =
       swapDirection === DlmmSwapType.XToY
-        ? tokenXAmount.sub(mid)
-        : tokenXAmount.add(estimatedOutput);
+        ? tokenXAmount - mid
+        : tokenXAmount + estimatedOutput;
     const postSwapY =
       swapDirection === DlmmSwapType.XToY
-        ? tokenYAmount.add(estimatedOutput)
-        : tokenYAmount.sub(mid);
+        ? tokenYAmount + estimatedOutput
+        : tokenYAmount - mid;
     const postSwapBinAmountDistribution = getBinAmountDistribution(
       dlmm,
       activeBin,
@@ -356,7 +352,7 @@ function binarySearchRefineDirectSwapAmount(
  * @param params.amountIn - The amount of input token
  * @param params.inputTokenMint - The mint of the input token
  * @param params.lbPair - The LB pair address
- * @param params.connection - A connection to a fullnode JSON RPC endpoint
+ * @param params.rpc - The RPC
  * @param params.swapSlippageBps - Slippage tolerance in basis points
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
@@ -373,7 +369,7 @@ export async function estimateDlmmIndirectSwap({
   amountIn,
   inputTokenMint,
   lbPair,
-  connection,
+  rpc,
   swapSlippageBps,
   minDeltaId,
   maxDeltaId,
@@ -382,7 +378,7 @@ export async function estimateDlmmIndirectSwap({
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmIndirectSwapParams): Promise<DlmmIndirectSwapEstimate> {
-  const dlmm = await DLMM.create(connection, lbPair);
+  const dlmm = await DLMM.create(rpc, lbPair);
   const activeBin = await dlmm.getActiveBin();
   const tokenXMint = dlmm.lbPair.tokenXMint;
   const tokenYMint = dlmm.lbPair.tokenYMint;
@@ -397,10 +393,11 @@ export async function estimateDlmmIndirectSwap({
     singleSided,
   };
 
-  invariant(
-    !inputTokenMint.equals(tokenXMint) && !inputTokenMint.equals(tokenYMint),
-    "Input token must not be tokenX or tokenY for indirect route",
-  );
+  if (inputTokenMint === tokenXMint || inputTokenMint === tokenYMint) {
+    throw new Error(
+      "Input token must not be tokenX or tokenY for indirect route",
+    );
+  }
 
   if (singleSided !== undefined) {
     // swap all input to target token
@@ -433,16 +430,16 @@ export async function estimateDlmmIndirectSwap({
       result: {
         swapToX: singleSidedX ? quote : null,
         swapToY: singleSidedX ? null : quote,
-        swapAmountToX: singleSidedX ? amountIn : new BN(0),
-        swapAmountToY: singleSidedX ? new BN(0) : amountIn,
-        postSwapX: singleSidedX ? new BN(quote.outAmount) : new BN(0),
-        postSwapY: singleSidedX ? new BN(0) : new BN(quote.outAmount),
+        swapAmountToX: singleSidedX ? amountIn : 0n,
+        swapAmountToY: singleSidedX ? 0n : amountIn,
+        postSwapX: singleSidedX ? BigInt(quote.outAmount) : 0n,
+        postSwapY: singleSidedX ? 0n : BigInt(quote.outAmount),
       },
       context,
     };
   }
 
-  const halfAmount = amountIn.div(new BN(2));
+  const halfAmount = amountIn / 2n;
   const [quoteToXResult, quoteToYResult] = await Promise.allSettled([
     getJupiterQuote(
       {
@@ -487,8 +484,8 @@ export async function estimateDlmmIndirectSwap({
     );
   }
 
-  const initialTokenX = new BN(quoteToX.outAmount);
-  const initialTokenY = new BN(quoteToY.outAmount);
+  const initialTokenX = BigInt(quoteToX.outAmount);
+  const initialTokenY = BigInt(quoteToY.outAmount);
   const minBinId = activeBin.binId + minDeltaId;
   const maxBinId = activeBin.binId + maxDeltaId;
   const binMeta = await dlmm.getBinsBetweenLowerAndUpperBound(
@@ -531,11 +528,11 @@ export async function estimateDlmmIndirectSwap({
 
   // binary search to find optimal input
   // Initialize bounds based on initial 50:50 result to skip redundant first iteration
-  let left: BN;
-  let right: BN;
+  let left: bigint;
+  let right: bigint;
   if (initialRatio.gt(1)) {
     // Too much X value, need to swap less to X
-    left = new BN(0);
+    left = 0n;
     right = halfAmount;
   } else {
     // Too much Y value, need to swap more to X
@@ -547,10 +544,10 @@ export async function estimateDlmmIndirectSwap({
   let bestAmountToY = halfAmount;
 
   for (let i = 0; i < BINARY_SEARCH_MAX_ITERATIONS; i++) {
-    const midAmountToX = left.add(right).div(new BN(2));
-    const midAmountToY = amountIn.sub(midAmountToX);
+    const midAmountToX = (left + right) / 2n;
+    const midAmountToY = amountIn - midAmountToX;
 
-    if (right.sub(left).lte(BINARY_SEARCH_MIN_DELTA)) {
+    if (right - left <= BINARY_SEARCH_MIN_DELTA) {
       bestAmountToX = midAmountToX;
       bestAmountToY = midAmountToY;
       break;
@@ -642,8 +639,8 @@ export async function estimateDlmmIndirectSwap({
     };
   }
 
-  const finalTokenX = new BN(finalQuoteToX.outAmount);
-  const finalTokenY = new BN(finalQuoteToY.outAmount);
+  const finalTokenX = BigInt(finalQuoteToX.outAmount);
+  const finalTokenY = BigInt(finalQuoteToY.outAmount);
 
   return {
     result: {
@@ -679,7 +676,7 @@ async function estimateDlmmDirectSwapCore({
   if (singleSided !== undefined) {
     // swap all input to target token
     const singleSidedX = singleSided === DlmmSingleSided.X;
-    if (singleSidedX && tokenYAmount.gt(new BN(0))) {
+    if (singleSidedX && tokenYAmount > 0n) {
       const swapForY = false;
       const binArrayForSwap = await dlmm.getBinArrayForSwap(
         false,
@@ -708,11 +705,11 @@ async function estimateDlmmDirectSwapCore({
         swapType: DlmmSwapType.YToX,
         swapAmount: tokenYAmount,
         expectedOutput: quote.outAmount,
-        postSwapX: tokenXAmount.add(quote.outAmount),
-        postSwapY: new BN(0),
+        postSwapX: tokenXAmount + quote.outAmount,
+        postSwapY: 0n,
         quote,
       };
-    } else if (!singleSidedX && tokenXAmount.gt(new BN(0))) {
+    } else if (!singleSidedX && tokenXAmount > 0n) {
       const swapForY = true; // X to Y swap
       const binArrayForSwap = await dlmm.getBinArrayForSwap(
         swapForY,
@@ -741,16 +738,16 @@ async function estimateDlmmDirectSwapCore({
         swapType: DlmmSwapType.XToY,
         swapAmount: tokenXAmount,
         expectedOutput: quote.outAmount,
-        postSwapX: new BN(0),
-        postSwapY: tokenYAmount.add(quote.outAmount),
+        postSwapX: 0n,
+        postSwapY: tokenYAmount + quote.outAmount,
         quote,
       };
     } else {
       // No swap needed, already have the correct token
       return {
         swapType: DlmmSwapType.NoSwap,
-        swapAmount: new BN(0),
-        expectedOutput: new BN(0),
+        swapAmount: 0n,
+        expectedOutput: 0n,
         postSwapX: tokenXAmount,
         postSwapY: tokenYAmount,
         quote: null,
@@ -785,9 +782,9 @@ async function estimateDlmmDirectSwapCore({
   // If already balanced within tolerance, no swap needed
   if (initialRatio.sub(1).abs().lt(TOLERANCE)) {
     return {
-      swapAmount: new BN(0),
+      swapAmount: 0n,
       swapType: DlmmSwapType.NoSwap,
-      expectedOutput: new BN(0),
+      expectedOutput: 0n,
       postSwapX: tokenXAmount,
       postSwapY: tokenYAmount,
       quote: null,
@@ -795,8 +792,8 @@ async function estimateDlmmDirectSwapCore({
   }
 
   let swapType: DlmmSwapType;
-  let inMint: PublicKey;
-  let outMint: PublicKey;
+  let inMint: Address;
+  let outMint: Address;
 
   if (initialRatio.gt(1)) {
     // More X than Y, swap X -> Y
@@ -821,11 +818,11 @@ async function estimateDlmmDirectSwapCore({
         );
 
   // if zero, then calculation failed
-  if (initialSwapAmount.isZero()) {
+  if (initialSwapAmount === 0n) {
     return {
-      swapAmount: new BN(0),
+      swapAmount: 0n,
       swapType: DlmmSwapType.NoSwap,
-      expectedOutput: new BN(0),
+      expectedOutput: 0n,
       postSwapX: tokenXAmount,
       postSwapY: tokenYAmount,
       quote: null,
@@ -865,12 +862,12 @@ async function estimateDlmmDirectSwapCore({
 
   const postSwapX =
     swapType === DlmmSwapType.XToY
-      ? tokenXAmount.sub(initialSwapAmount) // Spent X
-      : tokenXAmount.add(initialQuote.outAmount); // Received X
+      ? tokenXAmount - initialSwapAmount // Spent X
+      : tokenXAmount + initialQuote.outAmount; // Received X
   const postSwapY =
     swapType === DlmmSwapType.XToY
-      ? tokenYAmount.add(initialQuote.outAmount) // Received Y
-      : tokenYAmount.sub(initialSwapAmount); // Spent Y
+      ? tokenYAmount + initialQuote.outAmount // Received Y
+      : tokenYAmount - initialSwapAmount; // Spent Y
   const postSwapBinAmountDistribution = getBinAmountDistribution(
     dlmm,
     activeBin,
@@ -942,12 +939,12 @@ async function estimateDlmmDirectSwapCore({
 
   const finalPostSwapX =
     swapType === DlmmSwapType.XToY
-      ? tokenXAmount.sub(refinedAmount) // Spent X
-      : tokenXAmount.add(finalQuote.outAmount); // Received X
+      ? tokenXAmount - refinedAmount // Spent X
+      : tokenXAmount + finalQuote.outAmount; // Received X
   const finalPostSwapY =
     swapType === DlmmSwapType.XToY
-      ? tokenYAmount.add(finalQuote.outAmount) // Received Y
-      : tokenYAmount.sub(refinedAmount); // Spent Y
+      ? tokenYAmount + finalQuote.outAmount // Received Y
+      : tokenYAmount - refinedAmount; // Spent Y
 
   return {
     swapAmount: refinedAmount,
@@ -969,7 +966,7 @@ async function estimateDlmmDirectSwapCore({
  * @param params.tokenAmount - The amount of input token
  * @param params.isInputTokenX - Whether the input token is tokenX (true) or tokenY (false)
  * @param params.lbPair - The LB pair address
- * @param params.connection - A connection to a fullnode JSON RPC endpoint
+ * @param params.rpc - The RPC
  * @param params.swapSlippageBps - Slippage tolerance in basis points
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
@@ -985,7 +982,7 @@ export async function estimateDlmmDirectSwap({
   amountIn,
   inputTokenMint,
   lbPair,
-  connection,
+  rpc,
   swapSlippageBps,
   minDeltaId,
   maxDeltaId,
@@ -994,17 +991,18 @@ export async function estimateDlmmDirectSwap({
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmDirectSwapParams): Promise<DlmmDirectSwapEstimate> {
-  const dlmm = await DLMM.create(connection, lbPair);
+  const dlmm = await DLMM.create(rpc, lbPair);
 
-  invariant(
-    inputTokenMint.equals(dlmm.lbPair.tokenXMint) ||
-      inputTokenMint.equals(dlmm.lbPair.tokenYMint),
-    "Input token must be tokenX or tokenY for direct route",
-  );
+  if (
+    inputTokenMint !== dlmm.lbPair.tokenXMint &&
+    inputTokenMint !== dlmm.lbPair.tokenYMint
+  ) {
+    throw new Error("Input token must be tokenX or tokenY for direct route");
+  }
 
-  const isInputTokenX = inputTokenMint.equals(dlmm.lbPair.tokenXMint);
-  const tokenXAmount = isInputTokenX ? amountIn : new BN(0);
-  const tokenYAmount = isInputTokenX ? new BN(0) : amountIn;
+  const isInputTokenX = inputTokenMint === dlmm.lbPair.tokenXMint;
+  const tokenXAmount = isInputTokenX ? amountIn : 0n;
+  const tokenYAmount = isInputTokenX ? 0n : amountIn;
 
   const result = await estimateDlmmDirectSwapCore({
     user,
@@ -1044,7 +1042,7 @@ export async function estimateDlmmDirectSwap({
  * @param params - Parameters for estimating rebalance swap
  * @param params.lbPair - The LB pair address
  * @param params.position - The position address
- * @param params.connection - A connection to a fullnode JSON RPC endpoint
+ * @param params.rpc - The RPC
  * @param params.swapSlippageBps - Slippage tolerance in basis points
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
@@ -1058,7 +1056,7 @@ export async function estimateDlmmRebalanceSwap({
   user,
   lbPair,
   position,
-  connection,
+  rpc,
   swapSlippageBps,
   minDeltaId,
   maxDeltaId,
@@ -1066,13 +1064,13 @@ export async function estimateDlmmRebalanceSwap({
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmRebalanceSwapParams): Promise<DlmmDirectRebalanceEstimate> {
-  const dlmm = await DLMM.create(connection, lbPair);
+  const dlmm = await DLMM.create(rpc, lbPair);
   const userPosition = await dlmm.getPosition(position);
 
   const result = await estimateDlmmDirectSwapCore({
     user,
-    tokenXAmount: new BN(userPosition.positionData.totalXAmount),
-    tokenYAmount: new BN(userPosition.positionData.totalYAmount),
+    tokenXAmount: BigInt(userPosition.positionData.totalXAmount),
+    tokenYAmount: BigInt(userPosition.positionData.totalYAmount),
     dlmm,
     swapSlippageBps,
     minDeltaId,

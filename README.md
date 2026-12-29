@@ -20,12 +20,14 @@ Before sending: compare quoted output to a reference price, reject extreme impac
 ## Installation
 
 ```bash
-npm install @meteora-ag/zap-sdk
+npm install @meteora-ag/zap-sdk @solana/kit
 # or
-pnpm install @meteora-ag/zap-sdk
+pnpm install @meteora-ag/zap-sdk @solana/kit
 # or
-yarn add @meteora-ag/zap-sdk
+yarn add @meteora-ag/zap-sdk @solana/kit
 ```
+
+The SDK is built on [`@solana/kit`](https://github.com/anza-xyz/kit), a peer dependency. Releases up to 2.2.0 are built on `@solana/web3.js` 1.x. The changes are listed in the [changelog](./CHANGELOG.md).
 
 ## Jupiter API Setup
 
@@ -54,12 +56,12 @@ All Jupiter functions accept an optional `config: ZapConfig`:
 ## Initialization
 
 ```typescript
-import { Connection } from "@solana/web3.js";
+import { createSolanaRpc } from "@solana/kit";
 import { Zap } from "@meteora-ag/zap-sdk";
 
-const connection = new Connection("https://api.mainnet-beta.solana.com");
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
 
-const zap = new Zap(connection, {
+const zap = new Zap(rpc, {
   jupiterApiUrl: "https://api.jup.ag",
   jupiterApiKey: "YOUR_API_KEY_HERE",
   // jupiterApiVersion: JupiterApiVersion.V1, // deprecated, defaults to V2 if unset

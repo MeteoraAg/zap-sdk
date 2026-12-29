@@ -1,193 +1,191 @@
 import {
-  AnchorProvider,
-  BN,
-  IdlAccounts,
-  Program,
-  Wallet,
-} from "@anchor-lang/core";
+  assertAccountExists,
+  generateKeyPairSigner,
+  lamports,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { LiteSVM } from "litesvm";
-import {
-  clusterApiUrl,
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  SYSVAR_RENT_PUBKEY,
-  Transaction,
-} from "@solana/web3.js";
-import {
-  getAssociatedTokenAddressSync,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import DLMM, {
+  decodeLbPair,
   DEFAULT_BIN_PER_POSITION,
   deriveBinArray,
   deriveCustomizablePermissionlessLbPair,
-  deriveOracle,
-  deriveReserve,
+  deriveEventAuthority,
+  deriveTokenBadge,
+  getAddLiquidityByStrategy2Instruction,
   getBinArrayAccountMetasCoverage,
   getBinArrayIndexesCoverage,
-  LbPosition,
+  getInitializeBinArrayInstructionAsync,
+  getInitializeCustomizablePermissionlessLbPair2InstructionAsync,
+  getInitializePositionInstruction,
+  getRemoveLiquidityByRange2Instruction,
+  getTokenBadgeEncoder,
+  LB_CLMM_PROGRAM_ADDRESS,
   MAX_BIN_ARRAY_SIZE,
+  ProgramStrategyType,
+  type LbPair,
+  type LbPosition,
 } from "@meteora-ag/dlmm";
 
-import { DLMM_PROGRAM_ID, MEMO_PROGRAM_ID } from "../../src/constants";
-import { LbClmm } from "../fixtures/dlmm";
-import DlmmIDL from "../fixtures/dlmm.json";
+import { createSvmRpc } from "./rpc";
+import { signAndSendTransaction } from "./svm";
 import {
-  createLiteSvmConnection,
-  getAccount,
-  signAndSendTransaction,
-} from "./svm";
-import { getTokenBalance } from "./token";
-
-export type DlmmProgram = Program<LbClmm>;
-export type LbPairState = IdlAccounts<LbClmm>["lbPair"];
+  getAssociatedTokenAddress,
+  getTokenBalance,
+  getTokenProgram,
+} from "./token";
 
 export const DLMM_ACTIVE_ID = 0;
 export const DLMM_BIN_STEP = 10;
 export const DLMM_BASE_FACTOR = 10_000;
 // Admin seeds the pool with far more than the user deposits so a zap-out swap of the
 // user's whole position stays inside the seeded bins (mirrors LIQUIDITY_DELTA vs LIQUIDITY_DELTA_2 for DAMM V2).
-export const DLMM_SEED_LIQUIDITY_AMOUNT = new BN(100_000).mul(new BN(10 ** 9));
-export const DLMM_LIQUIDITY_AMOUNT = new BN(100).mul(new BN(10 ** 9));
+export const DLMM_SEED_LIQUIDITY_AMOUNT = 100_000n * 10n ** 9n;
+export const DLMM_LIQUIDITY_AMOUNT = 100n * 10n ** 9n;
 
-const SET_COMPUTE_UNIT_LIMIT_IX = ComputeBudgetProgram.setComputeUnitLimit({
-  units: 1_400_000,
-});
-const SET_COMPUTE_UNIT_LIMIT_INIT_BIN_ARRAY_IX =
-  ComputeBudgetProgram.setComputeUnitLimit({ units: 300_000 });
-
-export function createDlmmProgram(): DlmmProgram {
-  const wallet = new Wallet(Keypair.generate());
-  const provider = new AnchorProvider(
-    new Connection(clusterApiUrl("devnet")),
-    wallet,
-    {},
-  );
-  return new Program<LbClmm>(DlmmIDL as LbClmm, provider);
-}
-
-export function getLbPair(svm: LiteSVM, lbPair: PublicKey): LbPairState {
-  const program = createDlmmProgram();
-  const account = getAccount(svm, lbPair);
-  return program.coder.accounts.decode("lbPair", Buffer.from(account!.data));
+export function getLbPair(svm: LiteSVM, lbPair: Address): LbPair {
+  const account = decodeLbPair(svm.getAccount(lbPair));
+  assertAccountExists(account);
+  return account.data;
 }
 
 export function getDlmmOutputMint(
-  lbPairState: LbPairState,
-  inputTokenMint: PublicKey,
-): PublicKey {
-  return lbPairState.tokenXMint.equals(inputTokenMint)
+  lbPairState: LbPair,
+  inputTokenMint: Address,
+): Address {
+  return lbPairState.tokenXMint === inputTokenMint
     ? lbPairState.tokenYMint
     : lbPairState.tokenXMint;
 }
 
+async function getDlmmEventAuthority(): Promise<Address> {
+  const [eventAuthority] = await deriveEventAuthority(LB_CLMM_PROGRAM_ADDRESS);
+  return eventAuthority;
+}
+
+// DLMM only takes a mint with a transfer hook when an operator has created its token badge.
+export async function createDlmmTokenBadge(
+  svm: LiteSVM,
+  tokenMint: Address,
+): Promise<Address> {
+  const [tokenBadge] = await deriveTokenBadge(
+    tokenMint,
+    LB_CLMM_PROGRAM_ADDRESS,
+  );
+  const data = getTokenBadgeEncoder().encode({
+    tokenMint,
+    padding: new Uint8Array(128),
+  });
+  const space = BigInt(data.length);
+  svm.setAccount({
+    address: tokenBadge,
+    data: new Uint8Array(data),
+    executable: false,
+    lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+    programAddress: LB_CLMM_PROGRAM_ADDRESS,
+    space,
+  });
+  return tokenBadge;
+}
+
 export async function createDlmmPool(params: {
   svm: LiteSVM;
-  creator: Keypair;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
+  creator: KeyPairSigner;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  tokenBadgeX?: Address;
+  tokenBadgeY?: Address;
   activeId?: number;
   binStep?: number;
   baseFactor?: number;
-}): Promise<PublicKey> {
-  const { svm, creator, tokenXMint, tokenYMint } = params;
-  const program = createDlmmProgram();
+}): Promise<Address> {
+  const { svm, creator, tokenXMint, tokenYMint, tokenBadgeX, tokenBadgeY } =
+    params;
+  const tokenProgramX = getTokenProgram(svm, tokenXMint);
+  const tokenProgramY = getTokenProgram(svm, tokenYMint);
 
   const activeId = params.activeId ?? DLMM_ACTIVE_ID;
   const binStep = params.binStep ?? DLMM_BIN_STEP;
   const baseFactor = params.baseFactor ?? DLMM_BASE_FACTOR;
 
-  const [lbPair] = deriveCustomizablePermissionlessLbPair(
+  const [lbPair] = await deriveCustomizablePermissionlessLbPair(
     tokenXMint,
     tokenYMint,
-    DLMM_PROGRAM_ID,
-  );
-  const [reserveX] = deriveReserve(tokenXMint, lbPair, DLMM_PROGRAM_ID);
-  const [reserveY] = deriveReserve(tokenYMint, lbPair, DLMM_PROGRAM_ID);
-  const [oracle] = deriveOracle(lbPair, DLMM_PROGRAM_ID);
-
-  const userTokenX = getAssociatedTokenAddressSync(
-    tokenXMint,
-    creator.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-  const userTokenY = getAssociatedTokenAddressSync(
-    tokenYMint,
-    creator.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
+    LB_CLMM_PROGRAM_ADDRESS,
   );
 
-  const transaction = await program.methods
-    .initializeCustomizablePermissionlessLbPair({
-      activeId,
-      binStep,
-      baseFactor,
-      activationType: 0,
-      hasAlphaVault: false,
-      activationPoint: null,
-      creatorPoolOnOffControl: false,
-      baseFeePowerFactor: 0,
-      concreteFunctionType: 0,
-      collectFeeMode: 0,
-      padding: new Array(60).fill(0),
-    })
-    .accountsPartial({
+  const instruction =
+    await getInitializeCustomizablePermissionlessLbPair2InstructionAsync({
       lbPair,
-      binArrayBitmapExtension: null,
       tokenMintX: tokenXMint,
       tokenMintY: tokenYMint,
-      reserveX,
-      reserveY,
-      oracle,
-      userTokenX,
-      userTokenY,
-      funder: creator.publicKey,
-      tokenProgram: TOKEN_PROGRAM_ID,
-      systemProgram: SystemProgram.programId,
-    })
-    .transaction();
+      userTokenX: await getAssociatedTokenAddress(
+        tokenXMint,
+        creator.address,
+        tokenProgramX,
+      ),
+      userTokenY: await getAssociatedTokenAddress(
+        tokenYMint,
+        creator.address,
+        tokenProgramY,
+      ),
+      funder: creator,
+      tokenBadgeX,
+      tokenBadgeY,
+      tokenProgramX,
+      tokenProgramY,
+      eventAuthority: await getDlmmEventAuthority(),
+      program: LB_CLMM_PROGRAM_ADDRESS,
+      params: {
+        activeId,
+        binStep,
+        baseFactor,
+        activationType: 0,
+        hasAlphaVault: false,
+        activationPoint: null,
+        creatorPoolOnOffControl: false,
+        baseFeePowerFactor: 0,
+        concreteFunctionType: 0,
+        collectFeeMode: 0,
+        padding: new Uint8Array(60),
+      },
+    });
 
-  signAndSendTransaction(svm, transaction, [creator]);
+  await signAndSendTransaction(svm, [instruction], creator);
 
   return lbPair;
 }
 
 export async function createBinArrays(
   svm: LiteSVM,
-  funder: Keypair,
-  lbPair: PublicKey,
+  funder: KeyPairSigner,
+  lbPair: Address,
   lowerBinId: number,
   upperBinId: number,
 ): Promise<void> {
-  const program = createDlmmProgram();
-  const indexes = getBinArrayIndexesCoverage(
-    new BN(lowerBinId),
-    new BN(upperBinId),
-  );
+  const indexes = getBinArrayIndexesCoverage(lowerBinId, upperBinId);
 
   for (const index of indexes) {
-    const [binArray] = deriveBinArray(lbPair, index, DLMM_PROGRAM_ID);
-    if (getAccount(svm, binArray)) {
+    const [binArray] = await deriveBinArray(
+      lbPair,
+      index,
+      LB_CLMM_PROGRAM_ADDRESS,
+    );
+    if (svm.getAccount(binArray).exists) {
       continue;
     }
 
-    const transaction = await program.methods
-      .initializeBinArray(index)
-      .accountsPartial({
-        binArray,
-        funder: funder.publicKey,
-        lbPair,
-        systemProgram: SystemProgram.programId,
-      })
-      .preInstructions([SET_COMPUTE_UNIT_LIMIT_INIT_BIN_ARRAY_IX])
-      .transaction();
+    const instruction = await getInitializeBinArrayInstructionAsync({
+      binArray,
+      funder,
+      lbPair,
+      index,
+    });
 
-    signAndSendTransaction(svm, transaction, [funder]);
+    await signAndSendTransaction(svm, [instruction], funder, 300_000);
   }
 }
 
@@ -195,18 +193,17 @@ export async function createBinArrays(
 // spread evenly across every bin in the position (spot balanced).
 export async function createDlmmPositionAndAddLiquidity(
   svm: LiteSVM,
-  user: Keypair,
-  lbPair: PublicKey,
-  amountX: BN,
-  amountY: BN,
+  user: KeyPairSigner,
+  lbPair: Address,
+  amountX: bigint,
+  amountY: bigint,
   range?: { lowerBinId: number; upperBinId: number },
-): Promise<{ position: PublicKey; lowerBinId: number; upperBinId: number }> {
-  const program = createDlmmProgram();
+): Promise<{ position: Address; lowerBinId: number; upperBinId: number }> {
   const lbPairState = getLbPair(svm, lbPair);
 
   const width = range
     ? range.upperBinId - range.lowerBinId + 1
-    : DEFAULT_BIN_PER_POSITION.toNumber();
+    : Number(DEFAULT_BIN_PER_POSITION);
   const lowerBinId = range
     ? range.lowerBinId
     : lbPairState.activeId - Math.floor(width / 2);
@@ -214,143 +211,134 @@ export async function createDlmmPositionAndAddLiquidity(
 
   await createBinArrays(svm, user, lbPair, lowerBinId, upperBinId);
 
-  const positionKP = Keypair.generate();
+  const positionKP = await generateKeyPairSigner();
+  const eventAuthority = await getDlmmEventAuthority();
 
-  const createPositionTx = await program.methods
-    .initializePosition(lowerBinId, width)
-    .accountsPartial({
-      payer: user.publicKey,
-      position: positionKP.publicKey,
-      lbPair,
-      owner: user.publicKey,
-      systemProgram: SystemProgram.programId,
-      rent: SYSVAR_RENT_PUBKEY,
-    })
-    .transaction();
-
-  const userTokenX = getAssociatedTokenAddressSync(
-    lbPairState.tokenXMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-  const userTokenY = getAssociatedTokenAddressSync(
-    lbPairState.tokenYMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-
-  const binArrays = getBinArrayAccountMetasCoverage(
-    new BN(lowerBinId),
-    new BN(upperBinId),
+  const createPositionIx = getInitializePositionInstruction({
+    payer: user,
+    position: positionKP,
     lbPair,
-    DLMM_PROGRAM_ID,
+    owner: user,
+    eventAuthority,
+    program: LB_CLMM_PROGRAM_ADDRESS,
+    lowerBinId,
+    width,
+  });
+
+  const binArrays = await getBinArrayAccountMetasCoverage(
+    lowerBinId,
+    upperBinId,
+    lbPair,
+    LB_CLMM_PROGRAM_ADDRESS,
   );
 
-  const addLiquidityTx = await program.methods
-    .addLiquidityByStrategy2(
-      {
-        amountX,
-        amountY,
-        activeId: lbPairState.activeId,
-        maxActiveBinSlippage: 10,
-        strategyParameters: {
-          minBinId: lowerBinId,
-          maxBinId: upperBinId,
-          strategyType: { spotBalanced: {} },
-          parameteres: new Array(64).fill(0),
-        },
+  const addLiquidityIx = getAddLiquidityByStrategy2Instruction({
+    position: positionKP.address,
+    lbPair,
+    userTokenX: await getAssociatedTokenAddress(
+      lbPairState.tokenXMint,
+      user.address,
+    ),
+    userTokenY: await getAssociatedTokenAddress(
+      lbPairState.tokenYMint,
+      user.address,
+    ),
+    reserveX: lbPairState.reserveX,
+    reserveY: lbPairState.reserveY,
+    tokenXMint: lbPairState.tokenXMint,
+    tokenYMint: lbPairState.tokenYMint,
+    sender: user,
+    tokenXProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenYProgram: TOKEN_PROGRAM_ADDRESS,
+    eventAuthority,
+    program: LB_CLMM_PROGRAM_ADDRESS,
+    liquidityParameter: {
+      amountX,
+      amountY,
+      activeId: lbPairState.activeId,
+      maxActiveBinSlippage: 10,
+      strategyParameters: {
+        minBinId: lowerBinId,
+        maxBinId: upperBinId,
+        strategyType: ProgramStrategyType.SpotBalanced,
+        parameteres: new Uint8Array(64),
       },
-      { slices: [] },
-    )
-    .accountsPartial({
-      position: positionKP.publicKey,
-      lbPair,
-      binArrayBitmapExtension: null,
-      userTokenX,
-      userTokenY,
-      reserveX: lbPairState.reserveX,
-      reserveY: lbPairState.reserveY,
-      tokenXMint: lbPairState.tokenXMint,
-      tokenYMint: lbPairState.tokenYMint,
-      sender: user.publicKey,
-      tokenXProgram: TOKEN_PROGRAM_ID,
-      tokenYProgram: TOKEN_PROGRAM_ID,
-    })
-    .remainingAccounts(binArrays)
-    .transaction();
+    },
+    remainingAccountsInfo: { slices: [] },
+  });
 
-  const finalTransaction = new Transaction()
-    .add(SET_COMPUTE_UNIT_LIMIT_IX)
-    .add(createPositionTx)
-    .add(addLiquidityTx);
+  await signAndSendTransaction(
+    svm,
+    [
+      createPositionIx,
+      {
+        ...addLiquidityIx,
+        accounts: [...addLiquidityIx.accounts, ...binArrays],
+      },
+    ],
+    user,
+    1_400_000,
+  );
 
-  signAndSendTransaction(svm, finalTransaction, [user, positionKP]);
-
-  return { position: positionKP.publicKey, lowerBinId, upperBinId };
+  return { position: positionKP.address, lowerBinId, upperBinId };
 }
 
 export async function removeDlmmLiquidity(
   svm: LiteSVM,
-  user: PublicKey,
-  lbPair: PublicKey,
-  position: PublicKey,
+  user: KeyPairSigner,
+  lbPair: Address,
+  position: Address,
   lowerBinId: number,
   upperBinId: number,
-): Promise<Transaction> {
-  const program = createDlmmProgram();
+): Promise<Instruction> {
   const lbPairState = getLbPair(svm, lbPair);
 
-  const userTokenX = getAssociatedTokenAddressSync(
-    lbPairState.tokenXMint,
-    user,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-  const userTokenY = getAssociatedTokenAddressSync(
-    lbPairState.tokenYMint,
-    user,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-
-  const binArrays = getBinArrayAccountMetasCoverage(
-    new BN(lowerBinId),
-    new BN(upperBinId),
+  const binArrays = await getBinArrayAccountMetasCoverage(
+    lowerBinId,
+    upperBinId,
     lbPair,
-    DLMM_PROGRAM_ID,
+    LB_CLMM_PROGRAM_ADDRESS,
   );
 
-  return await program.methods
-    .removeLiquidityByRange2(lowerBinId, upperBinId, 10_000, { slices: [] })
-    .accountsPartial({
-      position,
-      lbPair,
-      binArrayBitmapExtension: null,
-      userTokenX,
-      userTokenY,
-      reserveX: lbPairState.reserveX,
-      reserveY: lbPairState.reserveY,
-      tokenXMint: lbPairState.tokenXMint,
-      tokenYMint: lbPairState.tokenYMint,
-      sender: user,
-      tokenXProgram: TOKEN_PROGRAM_ID,
-      tokenYProgram: TOKEN_PROGRAM_ID,
-      memoProgram: MEMO_PROGRAM_ID,
-    })
-    .remainingAccounts(binArrays)
-    .preInstructions([SET_COMPUTE_UNIT_LIMIT_IX])
-    .transaction();
+  const instruction = getRemoveLiquidityByRange2Instruction({
+    position,
+    lbPair,
+    userTokenX: await getAssociatedTokenAddress(
+      lbPairState.tokenXMint,
+      user.address,
+    ),
+    userTokenY: await getAssociatedTokenAddress(
+      lbPairState.tokenYMint,
+      user.address,
+    ),
+    reserveX: lbPairState.reserveX,
+    reserveY: lbPairState.reserveY,
+    tokenXMint: lbPairState.tokenXMint,
+    tokenYMint: lbPairState.tokenYMint,
+    sender: user,
+    tokenXProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenYProgram: TOKEN_PROGRAM_ADDRESS,
+    eventAuthority: await getDlmmEventAuthority(),
+    program: LB_CLMM_PROGRAM_ADDRESS,
+    fromBinId: lowerBinId,
+    toBinId: upperBinId,
+    bpsToRemove: 10_000,
+    remainingAccountsInfo: { slices: [] },
+  });
+
+  return {
+    ...instruction,
+    accounts: [...instruction.accounts, ...binArrays],
+  };
 }
 
 // Create a pool and seed it with admin liquidity so a later swap has something to trade against.
 export async function createSeededDlmmPool(
   svm: LiteSVM,
-  admin: Keypair,
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-): Promise<PublicKey> {
+  admin: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+): Promise<Address> {
   const lbPair = await createDlmmPool({
     svm,
     creator: admin,
@@ -360,7 +348,7 @@ export async function createSeededDlmmPool(
 
   // The pool activates at the current slot and the ask side (token X) can only be
   // withdrawn after the activation slot, so move one slot forward.
-  svm.warpToSlot(svm.getClock().slot + BigInt(1));
+  svm.warpToSlot(svm.getClock().slot + 1n);
 
   await createDlmmPositionAndAddLiquidity(
     svm,
@@ -373,7 +361,7 @@ export async function createSeededDlmmPool(
   // Positions always reference the bin array above their lower one, so a position that
   // starts at the active bin needs the next array up. Create two arrays on each side.
   const { activeId } = getLbPair(svm, lbPair);
-  const binArraySpan = MAX_BIN_ARRAY_SIZE.toNumber() * 2;
+  const binArraySpan = Number(MAX_BIN_ARRAY_SIZE) * 2;
   await createBinArrays(
     svm,
     admin,
@@ -387,25 +375,22 @@ export async function createSeededDlmmPool(
 
 export async function getDlmmPosition(
   svm: LiteSVM,
-  lbPair: PublicKey,
-  position: PublicKey,
+  lbPair: Address,
+  position: Address,
 ): Promise<LbPosition> {
-  const dlmm = await DLMM.create(createLiteSvmConnection(svm), lbPair, {
-    cluster: "mainnet-beta",
-    programId: DLMM_PROGRAM_ID,
-  });
+  const dlmm = await DLMM.create(createSvmRpc(svm), lbPair);
   return await dlmm.getPosition(position);
 }
 
-// Seed a pool, add liquidity for `user`, and build (but not send) the remove-liquidity tx,
+// Seed a pool, add liquidity for `user`, and build (but not send) the remove-liquidity instruction,
 // returning what a zap-out test needs to assert on balances afterwards.
 export async function setupDlmmPoolAndRemoveLiquidity(
   svm: LiteSVM,
-  admin: Keypair,
-  user: Keypair,
-  tokenXMint: PublicKey,
-  tokenYMint: PublicKey,
-  inputTokenMint: PublicKey,
+  admin: KeyPairSigner,
+  user: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+  inputTokenMint: Address,
 ) {
   const lbPair = await createSeededDlmmPool(svm, admin, tokenXMint, tokenYMint);
 
@@ -418,9 +403,9 @@ export async function setupDlmmPoolAndRemoveLiquidity(
       DLMM_LIQUIDITY_AMOUNT,
     );
 
-  const removeLiquidityTx = await removeDlmmLiquidity(
+  const removeLiquidityIx = await removeDlmmLiquidity(
     svm,
-    user.publicKey,
+    user,
     lbPair,
     position,
     lowerBinId,
@@ -431,21 +416,18 @@ export async function setupDlmmPoolAndRemoveLiquidity(
   const outputTokenMint = getDlmmOutputMint(lbPairState, inputTokenMint);
 
   const { positionData } = await getDlmmPosition(svm, lbPair, position);
-  const estimatedAmountIn = lbPairState.tokenXMint.equals(inputTokenMint)
-    ? positionData.totalXAmountExcludeTransferFee
-    : positionData.totalYAmountExcludeTransferFee;
+  const estimatedAmountIn =
+    lbPairState.tokenXMint === inputTokenMint
+      ? positionData.totalXAmountExcludeTransferFee
+      : positionData.totalYAmountExcludeTransferFee;
 
-  const userTokenInAccount = getAssociatedTokenAddressSync(
+  const userTokenInAccount = await getAssociatedTokenAddress(
     inputTokenMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
+    user.address,
   );
-  const userTokenOutAccount = getAssociatedTokenAddressSync(
+  const userTokenOutAccount = await getAssociatedTokenAddress(
     outputTokenMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
+    user.address,
   );
 
   const preUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
@@ -453,7 +435,7 @@ export async function setupDlmmPoolAndRemoveLiquidity(
 
   return {
     lbPair,
-    removeLiquidityTx,
+    removeLiquidityIx,
     userTokenInAccount,
     userTokenOutAccount,
     preUserTokenInBalance,
@@ -465,27 +447,24 @@ export async function setupDlmmPoolAndRemoveLiquidity(
 // Swap `amountIn` of `inputTokenMint` on the pool as `user`, moving the active bin.
 export async function swapDlmm(
   svm: LiteSVM,
-  user: Keypair,
-  lbPair: PublicKey,
-  inputTokenMint: PublicKey,
-  amountIn: BN,
+  user: KeyPairSigner,
+  lbPair: Address,
+  inputTokenMint: Address,
+  amountIn: bigint,
 ): Promise<void> {
-  const dlmm = await DLMM.create(createLiteSvmConnection(svm), lbPair, {
-    cluster: "mainnet-beta",
-    programId: DLMM_PROGRAM_ID,
-  });
-  const swapForY = dlmm.lbPair.tokenXMint.equals(inputTokenMint);
+  const dlmm = await DLMM.create(createSvmRpc(svm), lbPair);
+  const swapForY = dlmm.lbPair.tokenXMint === inputTokenMint;
   const binArrays = await dlmm.getBinArrayForSwap(swapForY);
 
-  const transaction = await dlmm.swap({
+  const { instructions } = await dlmm.swap({
     inToken: inputTokenMint,
     outToken: getDlmmOutputMint(dlmm.lbPair, inputTokenMint),
     inAmount: amountIn,
-    minOutAmount: new BN(0),
+    minOutAmount: 0n,
     lbPair,
-    user: user.publicKey,
+    user,
     binArraysPubkey: binArrays.map((binArray) => binArray.publicKey),
   });
 
-  signAndSendTransaction(svm, transaction, [user]);
+  await signAndSendTransaction(svm, instructions, user);
 }

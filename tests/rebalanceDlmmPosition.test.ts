@@ -1,15 +1,15 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
-import BN from "bn.js";
-import { expect } from "chai";
 
+import { type Address, type KeyPairSigner } from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
   startSvm,
   generateKpAndFund,
   sendInstructions,
   sendV0Instructions,
-  createLiteSvmConnection,
+  createSvmRpc,
   createToken,
   mintToken,
   createDammV2Pool,
@@ -58,14 +58,14 @@ const ROUTES = [
 
 describe("Rebalance DLMM position", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenXMint: PublicKey;
-  let tokenYMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
+  let tokenYMint: Address;
   let restoreJupiterFetch: (() => void) | null = null;
 
   const binDelta = 34;
-  const priceMoveAmount = new BN(14_300).mul(new BN(10 ** 9));
+  const priceMoveAmount = 14_300n * 10n ** 9n;
 
   afterEach(() => {
     if (restoreJupiterFetch) {
@@ -74,22 +74,22 @@ describe("Rebalance DLMM position", () => {
     }
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenXMint = createToken(svm, admin, admin.publicKey, null);
-    tokenYMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenXMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, admin.publicKey);
+    tokenXMint = await createToken(svm, admin, admin.address, null);
+    tokenYMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenXMint, admin, admin.address);
+    await mintToken(svm, admin, tokenYMint, admin, admin.address);
 
-    mintToken(svm, admin, tokenXMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, user.publicKey);
+    await mintToken(svm, admin, tokenXMint, admin, user.address);
+    await mintToken(svm, admin, tokenYMint, admin, user.address);
   });
 
-  function mintOf(side: TokenSide): PublicKey {
+  function mintOf(side: TokenSide): Address {
     return side === "X" ? tokenXMint : tokenYMint;
   }
 
@@ -101,13 +101,13 @@ describe("Rebalance DLMM position", () => {
   function mockJupiterLosing(inputSide: TokenSide) {
     restoreJupiterFetch = mockJupiterFetch(
       svm,
-      user.publicKey,
+      user.address,
       mintOf(inputSide),
       [
         {
           outputMint: mintOf(otherSide(inputSide)),
-          swapPool: PublicKey.default,
-          outAmount: new BN(1),
+          swapPool: SYSTEM_PROGRAM_ADDRESS,
+          outAmount: 1n,
         },
       ],
     ).restore;
@@ -123,33 +123,27 @@ describe("Rebalance DLMM position", () => {
       tokenBMint: outputTokenMint,
       sqrtPrice: SQRT_PRICE_50A_50B,
     });
-    const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+    const cpAmm = new CpAmm(createSvmRpc(svm));
 
-    restoreJupiterFetch = mockJupiterFetch(
-      svm,
-      user.publicKey,
-      inputTokenMint,
-      [
-        {
-          outputMint: outputTokenMint,
-          swapPool,
-          outAmount: (inAmount) =>
-            cpAmm
-              .getQuote({
-                inAmount,
-                inputTokenMint,
-                slippage: 0.5,
-                poolState: getDammV2Pool(svm, swapPool) as any,
-                currentTime: Number(svm.getClock().unixTimestamp),
-                currentSlot: Number(svm.getClock().slot),
-                tokenADecimal: 9,
-                tokenBDecimal: 9,
-              })
-              .swapOutAmount.mul(new BN(105))
-              .div(new BN(100)),
-        },
-      ],
-    ).restore;
+    restoreJupiterFetch = mockJupiterFetch(svm, user.address, inputTokenMint, [
+      {
+        outputMint: outputTokenMint,
+        swapPool,
+        outAmount: (inAmount) =>
+          (cpAmm.getQuote({
+            inAmount,
+            inputTokenMint,
+            slippage: 50,
+            poolState: getDammV2Pool(svm, swapPool),
+            currentTime: svm.getClock().unixTimestamp,
+            currentSlot: svm.getClock().slot,
+            tokenADecimal: 9,
+            tokenBDecimal: 9,
+          }).swapOutAmount *
+            105n) /
+          100n,
+      },
+    ]).restore;
   }
 
   // Moves the price out of the position, rebalances it with the balancing swap on `route`, sends the
@@ -176,7 +170,7 @@ describe("Rebalance DLMM position", () => {
 
     await swapDlmm(svm, admin, lbPair, mintOf(move.sold), priceMoveAmount);
     const { activeId } = getLbPair(svm, lbPair);
-    expect(move.activeIdMoved(initialActiveId, activeId)).to.be.true;
+    expect(move.activeIdMoved(initialActiveId, activeId)).toBe(true);
 
     if (route.route === DlmmDirectSwapQuoteRoute.Dlmm) {
       mockJupiterLosing(move.sold);
@@ -186,36 +180,34 @@ describe("Rebalance DLMM position", () => {
 
     const result = await rebalanceDlmmPosition(
       svm,
-      user.publicKey,
+      user,
       lbPair,
       position,
       binDelta,
     );
 
-    expect(result.estimate.result.swapType).to.equal(move.swapType);
-    expect(result.estimate.result.quote?.route).to.equal(route.route);
+    expect(result.estimate.result.swapType).toBe(move.swapType);
+    expect(result.estimate.result.quote?.route).toBe(route.route);
 
     // The zap-in instruction uses about 462k compute units, so give every transaction the maximum.
     if (transactionType === "legacy") {
-      sendInstructions(svm, result.instructions, [user], 1_400_000);
+      await sendInstructions(svm, result.instructions, user, 1_400_000);
     } else {
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        [user],
+        result.addressesByLookupTableAddress,
+        user,
         1_400_000,
       );
     }
 
     const { positionData } = await getDlmmPosition(svm, lbPair, position);
-    expect(positionData.owner.equals(user.publicKey)).to.be.true;
-    expect(positionData.lowerBinId).to.equal(activeId - binDelta);
-    expect(positionData.upperBinId).to.equal(activeId + binDelta);
-    expect(positionData.totalXAmountExcludeTransferFee.gt(new BN(0))).to.be
-      .true;
-    expect(positionData.totalYAmountExcludeTransferFee.gt(new BN(0))).to.be
-      .true;
+    expect(positionData.owner).toBe(user.address);
+    expect(positionData.lowerBinId).toBe(activeId - binDelta);
+    expect(positionData.upperBinId).toBe(activeId + binDelta);
+    expect(positionData.totalXAmountExcludeTransferFee > 0n).toBe(true);
+    expect(positionData.totalYAmountExcludeTransferFee > 0n).toBe(true);
   }
 
   for (const move of PRICE_MOVES) {

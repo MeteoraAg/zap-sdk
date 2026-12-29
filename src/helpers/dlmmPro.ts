@@ -1,15 +1,15 @@
 import {
-  AccountMeta,
-  Connection,
-  PublicKey,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import { IdlTypes } from "@anchor-lang/core";
+  AccountRole,
+  assertIsInstructionWithAccounts,
+  assertIsInstructionWithData,
+  type AccountMeta,
+  type Address,
+  type Instruction,
+  type InstructionWithAccounts,
+  type InstructionWithData,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
 import {
-  DlmmProClient,
-  Pool,
-  SwapParams,
-  TransferHookLeg,
   derivePoolAuthority,
   deriveReserve,
   deriveTickArray,
@@ -18,11 +18,19 @@ import {
   tickArrayIndexesForTickIds,
   tickArraysForSwap,
   tickIndexFromId,
+  type DlmmProClient,
+  type NullableOptions,
+  type Pool,
+  type SwapParams,
+  type TransferHookLeg,
 } from "@meteora-ag/dlmm-pro-sdk";
-import invariant from "invariant";
-import { AccountsType, DLMM_PRO_PROGRAM_ID } from "../constants";
-import { Zap } from "../idl/zap/idl";
-import { DlmmProZapInParameters } from "../types";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../constants";
+import {
+  DlmmProAccountsType,
+  type DlmmProRemainingAccountsInfo,
+  type DlmmProZapInParameters,
+} from "../generated";
+import type { ZapRpc } from "../types";
 
 /**
  * The DLMM Pro `swap` instruction alone. The DLMM Pro SDK also creates the token accounts and
@@ -31,40 +39,49 @@ import { DlmmProZapInParameters } from "../types";
 export async function getDlmmProSwapInstruction(
   client: DlmmProClient,
   params: SwapParams,
-): Promise<TransactionInstruction> {
-  const { tx } = await client.pool.swap(params);
-  const swapInstruction = tx.instructions.find((ix) =>
-    ix.programId.equals(DLMM_PRO_PROGRAM_ID),
+): Promise<
+  Instruction &
+    InstructionWithAccounts<readonly AccountMeta[]> &
+    InstructionWithData<ReadonlyUint8Array>
+> {
+  const { instructions } = await client.pool.swap(params);
+  const swapInstruction = instructions.find(
+    (ix) => ix.programAddress === DLMM_PRO_PROGRAM_ADDRESS,
   );
-  invariant(swapInstruction, "DLMM Pro swap instruction not found");
+  if (!swapInstruction) {
+    throw new Error("DLMM Pro swap instruction not found");
+  }
+  assertIsInstructionWithAccounts(swapInstruction);
+  assertIsInstructionWithData(swapInstruction);
   return swapInstruction;
 }
 
 /** `tickIdLimit` ends the selection at the tick array that holds it, for a swap that stops at that tick. */
 export async function getDlmmProTickArraysForSwap(
   client: DlmmProClient,
-  pool: PublicKey,
+  pool: Address,
   poolState: Pool,
   swapForY: boolean,
   {
     tickIdLimit,
     maxTickArrays,
   }: { tickIdLimit?: number; maxTickArrays?: number } = {},
-): Promise<PublicKey[]> {
+): Promise<Address[]> {
   const extensionState =
     poolState.isBitmapExtensionInitialized === 1
       ? await client.state.fetchTickArrayBitmapExtension(
-          deriveTickArrayBitmapExtension(pool),
+          await deriveTickArrayBitmapExtension(pool),
         )
       : null;
-  return tickArraysForSwap({
+  const { tickArrays } = await tickArraysForSwap({
     pool,
     poolState,
     extensionState,
     swapForY,
     tickIdLimit,
     maxTickArrays,
-  }).tickArrays;
+  });
+  return tickArrays;
 }
 
 /**
@@ -74,14 +91,14 @@ export async function getDlmmProTickArraysForSwap(
  * pool tick, so this also returns every tick array either range can need for a pool tick within
  * `currentTickId ± maxTickSlippage`. The program picks the ones it needs.
  */
-export function getDlmmProZapInTickArrays(
-  pool: PublicKey,
+export async function getDlmmProZapInTickArrays(
+  pool: Address,
   tickSpacing: number,
   parameters: Pick<
-    DlmmProZapInParameters,
+    NullableOptions<DlmmProZapInParameters>,
     "ranges" | "currentTickId" | "maxTickSlippage" | "leftover"
   >,
-): AccountMeta[] {
+): Promise<AccountMeta[]> {
   const { ranges, currentTickId, maxTickSlippage, leftover } = parameters;
   const tickIds = ranges.flatMap((range) => [
     range.tickLowerId,
@@ -121,62 +138,69 @@ export function getDlmmProZapInTickArrays(
     }
   }
 
-  return [...indexes]
-    .sort((a, b) => a - b)
-    .map((index) => ({
-      pubkey: deriveTickArray(pool, index),
-      isSigner: false,
-      isWritable: true,
-    }));
+  return Promise.all(
+    [...indexes]
+      .sort((a, b) => a - b)
+      .map(async (index) => ({
+        address: await deriveTickArray(pool, index),
+        role: AccountRole.WRITABLE,
+      })),
+  );
 }
 
 type DlmmProTransferHookParams = {
-  pool: PublicKey;
-  user: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  userTokenX: PublicKey;
-  userTokenY: PublicKey;
+  pool: Address;
+  user: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  userTokenX: Address;
+  userTokenY: Address;
 };
 
 type DlmmProTransferHookAccounts = {
   remainingAccounts: AccountMeta[];
-  remainingAccountsInfo: IdlTypes<Zap>["dlmmProDlmmProTypesRemainingAccountsInfo"];
+  remainingAccountsInfo: DlmmProRemainingAccountsInfo;
 };
 
 // A deposit moves the token from the user to its reserve, a withdrawal moves it back, signed by
 // the pool authority.
-function getTransferHookLeg(
-  pool: PublicKey,
-  user: PublicKey,
-  mint: PublicKey,
-  userToken: PublicKey,
+async function getTransferHookLeg(
+  pool: Address,
+  user: Address,
+  mint: Address,
+  userToken: Address,
   isDeposit: boolean,
-): TransferHookLeg {
-  const reserve = deriveReserve(mint, pool);
+): Promise<TransferHookLeg> {
+  const reserve = await deriveReserve(mint, pool);
   return isDeposit
     ? { mint, source: userToken, destination: reserve, authority: user }
     : {
         mint,
         source: reserve,
         destination: userToken,
-        authority: derivePoolAuthority(),
+        authority: await derivePoolAuthority(),
       };
 }
 
 async function getTransferHookAccounts(
-  connection: Connection,
+  rpc: ZapRpc,
   legX: TransferHookLeg,
   legY: TransferHookLeg,
 ): Promise<DlmmProTransferHookAccounts> {
   const [transferHookX, transferHookY] = await Promise.all([
-    getExtraAccountMetasForTransferHook(connection, legX),
-    getExtraAccountMetasForTransferHook(connection, legY),
+    getExtraAccountMetasForTransferHook(rpc, legX),
+    getExtraAccountMetasForTransferHook(rpc, legY),
   ]);
 
   const slices = [
-    { accountsType: AccountsType.TransferHookX, length: transferHookX.length },
-    { accountsType: AccountsType.TransferHookY, length: transferHookY.length },
+    {
+      accountsType: DlmmProAccountsType.TransferHookX,
+      length: transferHookX.length,
+    },
+    {
+      accountsType: DlmmProAccountsType.TransferHookY,
+      length: transferHookY.length,
+    },
   ].filter((slice) => slice.length > 0);
 
   return {
@@ -187,14 +211,14 @@ async function getTransferHookAccounts(
 
 /** Returns no accounts and no slices when neither mint has a transfer hook. */
 export async function getDlmmProDepositTransferHookAccounts(
-  connection: Connection,
+  rpc: ZapRpc,
   params: DlmmProTransferHookParams,
 ): Promise<DlmmProTransferHookAccounts> {
   const { pool, user, tokenXMint, tokenYMint, userTokenX, userTokenY } = params;
   return getTransferHookAccounts(
-    connection,
-    getTransferHookLeg(pool, user, tokenXMint, userTokenX, true),
-    getTransferHookLeg(pool, user, tokenYMint, userTokenY, true),
+    rpc,
+    await getTransferHookLeg(pool, user, tokenXMint, userTokenX, true),
+    await getTransferHookLeg(pool, user, tokenYMint, userTokenY, true),
   );
 }
 
@@ -203,13 +227,25 @@ export async function getDlmmProDepositTransferHookAccounts(
  * Returns no accounts and no slices when neither mint has a transfer hook.
  */
 export async function getDlmmProSwapTransferHookAccounts(
-  connection: Connection,
+  rpc: ZapRpc,
   params: DlmmProTransferHookParams & { swapForY: boolean },
 ): Promise<DlmmProTransferHookAccounts> {
   const { pool, user, tokenXMint, tokenYMint, userTokenX, userTokenY } = params;
   return getTransferHookAccounts(
-    connection,
-    getTransferHookLeg(pool, user, tokenXMint, userTokenX, params.swapForY),
-    getTransferHookLeg(pool, user, tokenYMint, userTokenY, !params.swapForY),
+    rpc,
+    await getTransferHookLeg(
+      pool,
+      user,
+      tokenXMint,
+      userTokenX,
+      params.swapForY,
+    ),
+    await getTransferHookLeg(
+      pool,
+      user,
+      tokenYMint,
+      userTokenY,
+      !params.swapForY,
+    ),
   );
 }

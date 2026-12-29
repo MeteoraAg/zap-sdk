@@ -1,20 +1,19 @@
-import DLMM, { StrategyType } from "@meteora-ag/dlmm";
 import {
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  sendAndConfirmTransaction,
-} from "@solana/web3.js";
-import { Connection } from "@solana/web3.js";
-import BN from "bn.js";
+  address,
+  createSolanaRpc,
+  generateKeyPairSigner,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
+import DLMM, { StrategyType } from "@meteora-ag/dlmm";
 import { estimateDlmmRebalanceSwap, Zap } from "../src";
 import Decimal from "decimal.js";
 import {
+  buildV0TransactionMessage,
   buildV0Transactions,
   createJitoTipIx,
   loadKeypairFromEnv,
+  sendAndConfirmTransaction,
   sendJitoBundle,
-  signV0Transaction,
 } from "./helpers";
 import { JUPITER_API_KEY, JUPITER_API_URL, RPC_URL } from "./constants";
 
@@ -23,27 +22,24 @@ const JITO_PRIVATE_KEY = process.env.JITO_PRIVATE_KEY!;
 const SWAP_SLIPPAGE_BPS = 1.5 * 100;
 
 async function main() {
-  // The rebalance reads the position right after it is created, so reads must not wait for finalization.
-  const connection = new Connection(RPC_URL, "confirmed");
-  const user = loadKeypairFromEnv();
+  const rpc = createSolanaRpc(RPC_URL);
+  const user = await loadKeypairFromEnv();
   // MET-SOL (x = MET, y = SOL)
-  const dlmmPool = new PublicKey(
-    "AsSyvUnbfaZJPRrNh3kUuvZTeHKoMVWEoHz86f4Q5D9x",
-  );
+  const dlmmPool = address("AsSyvUnbfaZJPRrNh3kUuvZTeHKoMVWEoHz86f4Q5D9x");
   const binDelta = 34;
 
   // Create a SOL-only position in the active bin and the bins below it. The DLMM SDK wraps the SOL.
   // Unlike the DAMM v2 zap in, this cannot share a bundle with the rebalance, because the rebalance
   // reads the position's token amounts from the chain when it is built.
-  const dlmm = await DLMM.create(connection, dlmmPool);
+  const dlmm = await DLMM.create(rpc, dlmmPool);
   const activeBin = await dlmm.getActiveBin();
-  const amountToAddLiquidity = new BN(0.1 * LAMPORTS_PER_SOL); // 0.1 SOL
-  const position = Keypair.generate();
+  const amountToAddLiquidity = BigInt(0.1 * 10 ** 9); // 0.1 SOL
+  const position = await generateKeyPairSigner();
   const createPositionTx =
     await dlmm.initializePositionAndAddLiquidityByStrategy({
-      positionPubKey: position.publicKey,
-      user: user.publicKey,
-      totalXAmount: new BN(0),
+      positionPubKey: position,
+      user,
+      totalXAmount: 0n,
       totalYAmount: amountToAddLiquidity,
       strategy: {
         minBinId: activeBin.binId - binDelta,
@@ -51,26 +47,35 @@ async function main() {
         strategyType: StrategyType.Spot,
       },
     });
+  const { value: createPositionBlockhash } = await rpc
+    .getLatestBlockhash()
+    .send();
   const createPositionSignature = await sendAndConfirmTransaction(
-    connection,
-    createPositionTx,
-    [user, position],
-    { commitment: "confirmed" },
+    rpc,
+    await signTransactionMessageWithSigners(
+      buildV0TransactionMessage({
+        payer: user,
+        latestBlockhash: createPositionBlockhash,
+        instructions: createPositionTx.instructions,
+        addressesByLookupTableAddress: {},
+        computeUnitLimit: 1_400_000,
+      }),
+    ),
   );
   console.log(`Position created: ${createPositionSignature}`);
 
-  const positionAddress = position.publicKey;
+  const positionAddress = position.address;
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
 
   const estimate = await estimateDlmmRebalanceSwap({
-    user: user.publicKey,
+    user: user.address,
     lbPair: dlmmPool,
     position: positionAddress,
-    connection,
+    rpc,
     swapSlippageBps: SWAP_SLIPPAGE_BPS,
     minDeltaId: -binDelta,
     maxDeltaId: binDelta,
@@ -83,7 +88,7 @@ async function main() {
   });
 
   const result = await zap.rebalanceDlmmPosition({
-    user: user.publicKey,
+    user,
     liquiditySlippageBps: 50,
     favorXInActiveId: false,
     directSwapEstimate: estimate.result,
@@ -106,21 +111,20 @@ async function main() {
     .toNumber();
 
   const jitoTipsIx = createJitoTipIx({
-    payer: user.publicKey,
+    payer: user,
     lamports: jitoTip.toString(),
   });
 
-  const { blockhash } = await connection.getLatestBlockhash();
-  const finalTx = buildV0Transactions({
-    payer: user.publicKey,
-    blockhash,
-    instructions: [...result.instructions, jitoTipsIx],
-    addressLookupTableAccounts: result.addressLookupTableAccounts,
-    computeUnitLimit: 1_400_000,
-  });
-  for (const tx of finalTx) {
-    signV0Transaction(tx, [user]);
-  }
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const finalTx = await Promise.all(
+    buildV0Transactions({
+      payer: user,
+      latestBlockhash,
+      instructions: [...result.instructions, jitoTipsIx],
+      addressesByLookupTableAddress: result.addressesByLookupTableAddress,
+      computeUnitLimit: 1_400_000,
+    }).map((message) => signTransactionMessageWithSigners(message)),
+  );
 
   // return;
 
@@ -128,7 +132,7 @@ async function main() {
   const jitoBundleResult = await sendJitoBundle(finalTx, JITO_PRIVATE_KEY);
   console.log(jitoBundleResult);
   console.log(`Zap bundle sent: ${jitoBundleResult?.result}`);
-  console.log(`Position: ${positionAddress.toBase58()}`);
+  console.log(`Position: ${positionAddress}`);
 }
 
 main();

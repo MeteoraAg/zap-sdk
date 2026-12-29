@@ -1,131 +1,106 @@
 import {
-  AnchorProvider,
-  BN,
-  BorshCoder,
-  IdlAccounts,
-  Program,
-  Wallet,
-} from "@anchor-lang/core";
+  AccountRole,
+  assertAccountExists,
+  generateKeyPairSigner,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
 import { LiteSVM } from "litesvm";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import {
-  clusterApiUrl,
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  Transaction,
-} from "@solana/web3.js";
-import {
-  getAssociatedTokenAddressSync,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
-
-import { DAMM_V2_PROGRAM_ID } from "../../src/constants";
-import { CpAmm } from "../fixtures/damm_v2";
-import DammV2IDL from "../fixtures/damm_v2.json";
-import {
+  BaseFeeMode,
+  CollectFeeMode,
+  CP_AMM_PROGRAM_ADDRESS,
+  decodePool,
+  decodePosition,
   deriveConfigAddress,
   deriveCustomizablePoolAddress,
+  deriveEventAuthority,
   deriveOperatorAddress,
   derivePoolAddress,
   derivePoolAuthority,
   derivePositionAddress,
   derivePositionNftAccount,
-  deriveTokenVaultAddress,
+  encodeFeeTimeSchedulerParams,
+  getAddLiquidityInstruction,
   getAmountAFromLiquidityDelta,
   getAmountBFromLiquidityDelta,
-  CollectFeeMode,
+  getCreateConfigInstructionAsync,
+  getCreateOperatorAccountInstructionAsync,
+  getCreatePositionInstructionAsync,
+  getInitializeCustomizablePoolInstructionAsync,
+  getInitializePoolInstructionAsync,
+  getRemoveLiquidityInstruction,
   Rounding,
   U64_MAX,
+  type PoolState,
+  type PositionState,
 } from "@meteora-ag/cp-amm-sdk";
 
-import { getAccount, signAndSendTransaction } from "./svm";
-import { getTokenBalance, getTokenProgram } from "./token";
-import { deriveDammV2EventAuthority } from "../../src/helpers";
+import { signAndSendTransaction } from "./svm";
+import {
+  getAssociatedTokenAddress,
+  getTokenBalance,
+  getTokenProgram,
+} from "./token";
 
-const cpAmmCoder = new BorshCoder(DammV2IDL as any);
+export const LIQUIDITY_DELTA = 1844674407800459963300003758876517305n;
+export const SQRT_PRICE_50A_50B = 18446744073709551616n; // 1 << 64, price = 1 (50:50)
+export const SQRT_PRICE_70A_30B = 12076231902830000000n; // sqrt(3/7) * 2^64, gives price = 3/7 ≈ 0.4286 (B/A) → pool ratio 70 tokenA : 30 tokenB
+export const LIQUIDITY_DELTA_2 = 18446744078004599633000037588765n;
 
-export const LIQUIDITY_DELTA = new BN("1844674407800459963300003758876517305");
-export const SQRT_PRICE_50A_50B = new BN("18446744073709551616"); // 1 << 64, price = 1 (50:50)
-export const SQRT_PRICE_70A_30B = new BN("12076231902830000000"); // sqrt(3/7) * 2^64, gives price = 3/7 ≈ 0.4286 (B/A) → pool ratio 70 tokenA : 30 tokenB
-export const LIQUIDITY_DELTA_2 = new BN("18446744078004599633000037588765");
+export const SQRT_MIN_PRICE = 4295048016n;
+export const SQRT_MAX_PRICE = 79226673521066979257578248091n;
 
-export type DammV2Program = Program<CpAmm>;
-export type Pool = IdlAccounts<CpAmm>["pool"];
-export type Position = IdlAccounts<CpAmm>["position"];
+const BASE_FEE = {
+  data: encodeFeeTimeSchedulerParams(
+    2_500_000n,
+    0,
+    0n,
+    0n,
+    BaseFeeMode.FeeTimeSchedulerLinear,
+  ),
+};
 
-export function createDammV2Program(): DammV2Program {
-  const wallet = new Wallet(Keypair.generate());
-  const provider = new AnchorProvider(
-    new Connection(clusterApiUrl("devnet")),
-    wallet,
-    {},
-  );
-  return new Program<CpAmm>(DammV2IDL as CpAmm, provider);
-}
-
-enum BaseFeeMode {
-  FeeTimeSchedulerLinear,
-  FeeTimeSchedulerExponential,
-  RateLimiter,
-}
-
-export function encodeFeeTimeSchedulerParams(
-  cliffFeeNumerator: BN,
-  numberOfPeriod: number,
-  periodFrequency: BN,
-  reductionFactor: BN,
-  baseFeeMode: BaseFeeMode,
-): Buffer {
-  return cpAmmCoder.types.encode("BorshFeeTimeScheduler", {
-    cliff_fee_numerator: cliffFeeNumerator,
-    number_of_period: numberOfPeriod,
-    period_frequency: periodFrequency,
-    reduction_factor: reductionFactor,
-    base_fee_mode: baseFeeMode,
-  });
-}
-
-export function getDammV2Pool(svm: LiteSVM, pool: PublicKey): Pool {
-  const program = createDammV2Program();
-  const account = getAccount(svm, pool);
-  return program.coder.accounts.decode("pool", Buffer.from(account!.data));
+export function getDammV2Pool(svm: LiteSVM, pool: Address): PoolState {
+  const account = decodePool(svm.getAccount(pool));
+  assertAccountExists(account);
+  return account.data;
 }
 
 export function getDammV2OutputMint(
-  poolState: Pool,
-  inputTokenMint: PublicKey,
-): PublicKey {
-  return poolState.tokenAMint.equals(inputTokenMint)
+  poolState: PoolState,
+  inputTokenMint: Address,
+): Address {
+  return poolState.tokenAMint === inputTokenMint
     ? poolState.tokenBMint
     : poolState.tokenAMint;
 }
 
-export function getDammV2Position(svm: LiteSVM, position: PublicKey): Position {
-  const program = createDammV2Program();
-  const account = getAccount(svm, position);
-  return program.coder.accounts.decode("position", Buffer.from(account!.data));
+export function getDammV2Position(
+  svm: LiteSVM,
+  position: Address,
+): PositionState {
+  const account = decodePosition(svm.getAccount(position));
+  assertAccountExists(account);
+  return account.data;
 }
-
-export const SQRT_MIN_PRICE = new BN("4295048016");
-export const SQRT_MAX_PRICE = new BN("79226673521066979257578248091");
 
 export async function createDammV2Pool(params: {
   svm: LiteSVM;
-  creator: Keypair;
-  tokenAMint: PublicKey;
-  tokenBMint: PublicKey;
-  sqrtPrice?: BN;
-  sqrtMinPrice?: BN;
-  sqrtMaxPrice?: BN;
-  liquidity?: BN;
+  creator: KeyPairSigner;
+  tokenAMint: Address;
+  tokenBMint: Address;
+  sqrtPrice?: bigint;
+  sqrtMinPrice?: bigint;
+  sqrtMaxPrice?: bigint;
+  liquidity?: bigint;
   collectFeeMode?: CollectFeeMode;
   compoundingFeeBps?: number;
-}): Promise<PublicKey> {
+}): Promise<Address> {
   const { svm, creator, tokenAMint, tokenBMint } = params;
-  const program = createDammV2Program();
 
   const sqrtMinPrice = params.sqrtMinPrice ?? SQRT_MIN_PRICE;
   const sqrtMaxPrice = params.sqrtMaxPrice ?? SQRT_MAX_PRICE;
@@ -134,48 +109,35 @@ export async function createDammV2Pool(params: {
   const collectFeeMode = params.collectFeeMode ?? CollectFeeMode.OnlyB;
   const compoundingFeeBps = params.compoundingFeeBps ?? 0;
 
-  const poolAuthority = derivePoolAuthority();
-  const pool = deriveCustomizablePoolAddress(tokenAMint, tokenBMint);
+  const pool = await deriveCustomizablePoolAddress(tokenAMint, tokenBMint);
 
-  const positionNftKP = Keypair.generate();
-  const position = derivePositionAddress(positionNftKP.publicKey);
-  const positionNftAccount = derivePositionNftAccount(positionNftKP.publicKey);
+  const tokenAProgram = getTokenProgram(svm, tokenAMint);
+  const tokenBProgram = getTokenProgram(svm, tokenBMint);
 
-  const tokenAVault = deriveTokenVaultAddress(tokenAMint, pool);
-  const tokenBVault = deriveTokenVaultAddress(tokenBMint, pool);
-
-  const tokenAProgram = getAccount(svm, tokenAMint)!.owner;
-  const tokenBProgram = getAccount(svm, tokenBMint)!.owner;
-
-  const payerTokenA = getAssociatedTokenAddressSync(
+  const instruction = await getInitializeCustomizablePoolInstructionAsync({
+    creator: creator.address,
+    positionNftMint: await generateKeyPairSigner(),
+    payer: creator,
+    pool,
     tokenAMint,
-    creator.publicKey,
-    true,
-    tokenAProgram,
-  );
-  const payerTokenB = getAssociatedTokenAddressSync(
     tokenBMint,
-    creator.publicKey,
-    true,
-    tokenBProgram,
-  );
-
-  const baseFee = {
-    data: Array.from(
-      encodeFeeTimeSchedulerParams(
-        new BN(2_500_000),
-        0,
-        new BN(0),
-        new BN(0),
-        BaseFeeMode.FeeTimeSchedulerLinear,
-      ),
+    payerTokenA: await getAssociatedTokenAddress(
+      tokenAMint,
+      creator.address,
+      tokenAProgram,
     ),
-  };
-
-  const transaction = await program.methods
-    .initializeCustomizablePool({
+    payerTokenB: await getAssociatedTokenAddress(
+      tokenBMint,
+      creator.address,
+      tokenBProgram,
+    ),
+    tokenAProgram,
+    tokenBProgram,
+    eventAuthority: await deriveEventAuthority(),
+    program: CP_AMM_PROGRAM_ADDRESS,
+    params: {
       poolFees: {
-        baseFee,
+        baseFee: BASE_FEE,
         compoundingFeeBps,
         padding: 0,
         dynamicFee: null,
@@ -188,28 +150,10 @@ export async function createDammV2Pool(params: {
       activationType: 0,
       collectFeeMode,
       activationPoint: null,
-    })
-    .accountsPartial({
-      creator: creator.publicKey,
-      positionNftAccount,
-      positionNftMint: positionNftKP.publicKey,
-      payer: creator.publicKey,
-      poolAuthority,
-      pool,
-      position,
-      tokenAMint,
-      tokenBMint,
-      tokenAVault,
-      tokenBVault,
-      payerTokenA,
-      payerTokenB,
-      token2022Program: TOKEN_2022_PROGRAM_ID,
-      tokenAProgram,
-      tokenBProgram,
-    })
-    .transaction();
+    },
+  });
 
-  signAndSendTransaction(svm, transaction, [creator, positionNftKP]);
+  await signAndSendTransaction(svm, [instruction], creator);
 
   return pool;
 }
@@ -221,428 +165,225 @@ export async function createDammV2Pool(params: {
  */
 export async function createDammV2PoolWithConfig(params: {
   svm: LiteSVM;
-  creator: Keypair;
-  tokenAMint: PublicKey;
-  tokenBMint: PublicKey;
-  configIndex: BN;
-  sqrtPrice?: BN;
-  liquidity?: BN;
-}): Promise<PublicKey> {
+  creator: KeyPairSigner;
+  tokenAMint: Address;
+  tokenBMint: Address;
+  configIndex: bigint;
+  sqrtPrice?: bigint;
+  liquidity?: bigint;
+}): Promise<Address> {
   const { svm, creator, tokenAMint, tokenBMint, configIndex } = params;
-  const program = createDammV2Program();
 
   const sqrtPrice = params.sqrtPrice ?? SQRT_PRICE_50A_50B;
   const liquidity = params.liquidity ?? LIQUIDITY_DELTA;
+  const eventAuthority = await deriveEventAuthority();
 
   // 1. Create operator for the creator
-  const operatorAddress = deriveOperatorAddress(creator.publicKey);
-  const operatorAccount = getAccount(svm, operatorAddress);
-  if (!operatorAccount) {
-    const createOperatorTx = await program.methods
-      .createOperatorAccount(new BN(1)) // permission bit 0 = CreateConfigKey
-      .accountsPartial({
-        operator: operatorAddress,
-        whitelistedAddress: creator.publicKey,
-        signer: creator.publicKey,
-        payer: creator.publicKey,
-        systemProgram: SystemProgram.programId,
-      })
-      .transaction();
-    signAndSendTransaction(svm, createOperatorTx, [creator]);
+  const operatorAddress = await deriveOperatorAddress(creator.address);
+  if (!svm.getAccount(operatorAddress).exists) {
+    const createOperatorIx = await getCreateOperatorAccountInstructionAsync({
+      whitelistedAddress: creator.address,
+      signer: creator,
+      payer: creator,
+      permission: 1n, // permission bit 0 = CreateConfigKey
+    });
+    await signAndSendTransaction(
+      svm,
+      [
+        // The program in the fixture takes two event accounts that the cp-amm SDK leaves out.
+        {
+          ...createOperatorIx,
+          accounts: [
+            ...createOperatorIx.accounts,
+            { address: eventAuthority, role: AccountRole.READONLY },
+            { address: CP_AMM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
+          ],
+        },
+      ],
+      creator,
+    );
   }
 
   // 2. Create static config
-  const config = deriveConfigAddress(configIndex);
-  const baseFee = {
-    data: Array.from(
-      encodeFeeTimeSchedulerParams(
-        new BN(2_500_000),
-        0,
-        new BN(0),
-        new BN(0),
-        BaseFeeMode.FeeTimeSchedulerLinear,
-      ),
-    ),
-  };
-
-  const createConfigTx = await program.methods
-    .createConfig(configIndex, {
+  const config = await deriveConfigAddress(configIndex);
+  const createConfigIx = await getCreateConfigInstructionAsync({
+    config,
+    operator: operatorAddress,
+    signer: creator,
+    payer: creator,
+    eventAuthority,
+    program: CP_AMM_PROGRAM_ADDRESS,
+    index: configIndex,
+    configParameters: {
       poolFees: {
-        baseFee,
+        baseFee: BASE_FEE,
         compoundingFeeBps: 0,
         padding: 0,
         dynamicFee: null,
       },
       sqrtMinPrice: SQRT_MIN_PRICE,
       sqrtMaxPrice: SQRT_MAX_PRICE,
-      vaultConfigKey: PublicKey.default,
-      poolCreatorAuthority: PublicKey.default,
+      vaultConfigKey: SYSTEM_PROGRAM_ADDRESS,
+      poolCreatorAuthority: SYSTEM_PROGRAM_ADDRESS,
       activationType: 0,
       collectFeeMode: 1,
-      permission: new BN(0),
-    })
-    .accountsPartial({
-      config,
-      operator: operatorAddress,
-      signer: creator.publicKey,
-      payer: creator.publicKey,
-      systemProgram: SystemProgram.programId,
-    })
-    .transaction();
-  signAndSendTransaction(svm, createConfigTx, [creator]);
+      permission: 0n,
+    },
+  });
+  await signAndSendTransaction(svm, [createConfigIx], creator);
 
   // 3. Initialize pool
-  const poolAuthority = derivePoolAuthority();
-  const pool = derivePoolAddress(config, tokenAMint, tokenBMint);
+  const pool = await derivePoolAddress(config, tokenAMint, tokenBMint);
 
-  const positionNftKP = Keypair.generate();
-  const position = derivePositionAddress(positionNftKP.publicKey);
-  const positionNftAccount = derivePositionNftAccount(positionNftKP.publicKey);
+  const tokenAProgram = getTokenProgram(svm, tokenAMint);
+  const tokenBProgram = getTokenProgram(svm, tokenBMint);
 
-  const tokenAVault = deriveTokenVaultAddress(tokenAMint, pool);
-  const tokenBVault = deriveTokenVaultAddress(tokenBMint, pool);
-
-  const tokenAProgram = getAccount(svm, tokenAMint)!.owner;
-  const tokenBProgram = getAccount(svm, tokenBMint)!.owner;
-
-  const payerTokenA = getAssociatedTokenAddressSync(
+  const initPoolIx = await getInitializePoolInstructionAsync({
+    creator: creator.address,
+    positionNftMint: await generateKeyPairSigner(),
+    payer: creator,
+    config,
+    pool,
     tokenAMint,
-    creator.publicKey,
-    true,
-    tokenAProgram,
-  );
-  const payerTokenB = getAssociatedTokenAddressSync(
     tokenBMint,
-    creator.publicKey,
-    true,
-    tokenBProgram,
-  );
-
-  const initPoolTx = await program.methods
-    .initializePool({
-      liquidity,
-      sqrtPrice,
-      activationPoint: null,
-    })
-    .accountsPartial({
-      creator: creator.publicKey,
-      positionNftAccount,
-      positionNftMint: positionNftKP.publicKey,
-      payer: creator.publicKey,
-      config,
-      poolAuthority,
-      pool,
-      position,
+    payerTokenA: await getAssociatedTokenAddress(
       tokenAMint,
-      tokenBMint,
-      tokenAVault,
-      tokenBVault,
-      payerTokenA,
-      payerTokenB,
-      token2022Program: TOKEN_2022_PROGRAM_ID,
+      creator.address,
       tokenAProgram,
+    ),
+    payerTokenB: await getAssociatedTokenAddress(
+      tokenBMint,
+      creator.address,
       tokenBProgram,
-      systemProgram: SystemProgram.programId,
-    })
-    .transaction();
+    ),
+    tokenAProgram,
+    tokenBProgram,
+    eventAuthority,
+    program: CP_AMM_PROGRAM_ADDRESS,
+    params: { liquidity, sqrtPrice, activationPoint: null },
+  });
 
-  initPoolTx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: 350_000 }));
-
-  signAndSendTransaction(svm, initPoolTx, [creator, positionNftKP]);
+  await signAndSendTransaction(svm, [initPoolIx], creator, 350_000);
 
   return pool;
 }
 
+async function buildCreatePosition(user: KeyPairSigner, pool: Address) {
+  const positionNftMint = await generateKeyPairSigner();
+  const position = await derivePositionAddress(positionNftMint.address);
+  const instruction = await getCreatePositionInstructionAsync({
+    owner: user.address,
+    positionNftMint,
+    payer: user,
+    pool,
+    eventAuthority: await deriveEventAuthority(),
+    program: CP_AMM_PROGRAM_ADDRESS,
+  });
+  return { position, positionNftMint: positionNftMint.address, instruction };
+}
+
 export async function createPositionAndAddLiquidity(
   svm: LiteSVM,
-  user: Keypair,
-  pool: PublicKey,
-): Promise<PublicKey> {
-  const program = createDammV2Program();
-
-  const positionNftKP = Keypair.generate();
-  const position = derivePositionAddress(positionNftKP.publicKey);
-  const poolAuthority = derivePoolAuthority();
-  const positionNftAccount = derivePositionNftAccount(positionNftKP.publicKey);
-
+  user: KeyPairSigner,
+  pool: Address,
+): Promise<Address> {
+  const { position, positionNftMint, instruction } = await buildCreatePosition(
+    user,
+    pool,
+  );
   const poolState = getDammV2Pool(svm, pool);
 
-  const tokenAAccount = getAssociatedTokenAddressSync(
-    poolState.tokenAMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-  const tokenBAccount = getAssociatedTokenAddressSync(
-    poolState.tokenBMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-
-  const createPositionTx = await program.methods
-    .createPosition()
-    .accountsPartial({
-      owner: user.publicKey,
-      positionNftMint: positionNftKP.publicKey,
-      poolAuthority,
-      positionNftAccount,
-      payer: user.publicKey,
-      pool,
-      position,
-      tokenProgram: TOKEN_2022_PROGRAM_ID,
-    })
-    .transaction();
-
-  const addLiquidityTx = await program.methods
-    .addLiquidity({
+  const addLiquidityIx = getAddLiquidityInstruction({
+    pool,
+    position,
+    positionNftAccount: await derivePositionNftAccount(positionNftMint),
+    signer: user,
+    tokenAAccount: await getAssociatedTokenAddress(
+      poolState.tokenAMint,
+      user.address,
+    ),
+    tokenBAccount: await getAssociatedTokenAddress(
+      poolState.tokenBMint,
+      user.address,
+    ),
+    tokenAVault: poolState.tokenAVault,
+    tokenBVault: poolState.tokenBVault,
+    tokenAProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenBProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenAMint: poolState.tokenAMint,
+    tokenBMint: poolState.tokenBMint,
+    eventAuthority: await deriveEventAuthority(),
+    program: CP_AMM_PROGRAM_ADDRESS,
+    params: {
       liquidityDelta: LIQUIDITY_DELTA_2,
       tokenAAmountThreshold: U64_MAX,
       tokenBAmountThreshold: U64_MAX,
-    })
-    .accountsPartial({
-      pool,
-      position,
-      positionNftAccount,
-      signer: user.publicKey,
-      tokenAAccount,
-      tokenBAccount,
-      tokenAVault: poolState.tokenAVault,
-      tokenBVault: poolState.tokenBVault,
-      tokenAProgram: TOKEN_PROGRAM_ID,
-      tokenBProgram: TOKEN_PROGRAM_ID,
-      tokenAMint: poolState.tokenAMint,
-      tokenBMint: poolState.tokenBMint,
-    })
-    .transaction();
+    },
+  });
 
-  const finalTransaction = new Transaction()
-    .add(createPositionTx)
-    .add(addLiquidityTx);
-
-  signAndSendTransaction(svm, finalTransaction, [user, positionNftKP]);
+  await signAndSendTransaction(svm, [instruction, addLiquidityIx], user);
 
   return position;
 }
 
 export async function removeLiquidity(
   svm: LiteSVM,
-  user: PublicKey,
-  pool: PublicKey,
-  position: PublicKey,
-  tokenAAccount: PublicKey,
-  tokenBAccount: PublicKey,
-): Promise<Transaction> {
-  const program = createDammV2Program();
+  user: KeyPairSigner,
+  pool: Address,
+  position: Address,
+  tokenAAccount: Address,
+  tokenBAccount: Address,
+): Promise<Instruction> {
   const poolState = getDammV2Pool(svm, pool);
   const positionState = getDammV2Position(svm, position);
-  const positionNftAccount = derivePositionNftAccount(positionState.nftMint);
-  const poolAuthority = derivePoolAuthority();
 
-  return await program.methods
-    .removeLiquidity({
+  return getRemoveLiquidityInstruction({
+    poolAuthority: await derivePoolAuthority(),
+    pool,
+    position,
+    positionNftAccount: await derivePositionNftAccount(positionState.nftMint),
+    signer: user,
+    tokenAAccount,
+    tokenBAccount,
+    tokenAVault: poolState.tokenAVault,
+    tokenBVault: poolState.tokenBVault,
+    tokenAProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenBProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenAMint: poolState.tokenAMint,
+    tokenBMint: poolState.tokenBMint,
+    eventAuthority: await deriveEventAuthority(),
+    program: CP_AMM_PROGRAM_ADDRESS,
+    params: {
       liquidityDelta: positionState.unlockedLiquidity,
-      tokenAAmountThreshold: new BN(0),
-      tokenBAmountThreshold: new BN(0),
-    })
-    .accountsPartial({
-      poolAuthority,
-      pool,
-      position,
-      positionNftAccount,
-      signer: user,
-      tokenAAccount,
-      tokenBAccount,
-      tokenAVault: poolState.tokenAVault,
-      tokenBVault: poolState.tokenBVault,
-      tokenAProgram: TOKEN_PROGRAM_ID,
-      tokenBProgram: TOKEN_PROGRAM_ID,
-      tokenAMint: poolState.tokenAMint,
-      tokenBMint: poolState.tokenBMint,
-    })
-    .transaction();
+      tokenAAmountThreshold: 0n,
+      tokenBAmountThreshold: 0n,
+    },
+  });
 }
 
 export async function createPosition(
   svm: LiteSVM,
-  user: Keypair,
-  pool: PublicKey,
-): Promise<{ position: PublicKey; positionNftMint: PublicKey }> {
-  const program = createDammV2Program();
-
-  const positionNftKP = Keypair.generate();
-  const position = derivePositionAddress(positionNftKP.publicKey);
-  const poolAuthority = derivePoolAuthority();
-  const positionNftAccount = derivePositionNftAccount(positionNftKP.publicKey);
-
-  const createPositionTx = await program.methods
-    .createPosition()
-    .accountsPartial({
-      owner: user.publicKey,
-      positionNftMint: positionNftKP.publicKey,
-      poolAuthority,
-      positionNftAccount,
-      payer: user.publicKey,
-      pool,
-      position,
-      tokenProgram: TOKEN_2022_PROGRAM_ID,
-    })
-    .transaction();
-
-  signAndSendTransaction(svm, createPositionTx, [user, positionNftKP]);
-  return { position, positionNftMint: positionNftKP.publicKey };
-}
-
-export async function swapDammV2(
-  svm: LiteSVM,
-  user: PublicKey,
-  pool: PublicKey,
-  inputTokenMint: PublicKey,
-  amountIn: BN,
-): Promise<Transaction> {
-  const program = createDammV2Program();
-  const poolState = getDammV2Pool(svm, pool);
-
-  const outputTokenMint = poolState.tokenAMint.equals(inputTokenMint)
-    ? poolState.tokenBMint
-    : poolState.tokenAMint;
-
-  const inputTokenProgram = getTokenProgram(svm, inputTokenMint);
-  const outputTokenProgram = getTokenProgram(svm, outputTokenMint);
-
-  const inputTokenAccount = getAssociatedTokenAddressSync(
-    inputTokenMint,
+  user: KeyPairSigner,
+  pool: Address,
+): Promise<{ position: Address; positionNftMint: Address }> {
+  const { position, positionNftMint, instruction } = await buildCreatePosition(
     user,
-    true,
-    inputTokenProgram,
-  );
-  const outputTokenAccount = getAssociatedTokenAddressSync(
-    outputTokenMint,
-    user,
-    true,
-    outputTokenProgram,
+    pool,
   );
 
-  return await program.methods
-    .swap({
-      amountIn,
-      minimumAmountOut: new BN(0),
-    })
-    .accountsPartial({
-      poolAuthority: derivePoolAuthority(),
-      pool,
-      inputTokenAccount,
-      outputTokenAccount,
-      tokenAVault: poolState.tokenAVault,
-      tokenBVault: poolState.tokenBVault,
-      tokenAMint: poolState.tokenAMint,
-      tokenBMint: poolState.tokenBMint,
-      payer: user,
-      tokenAProgram: TOKEN_PROGRAM_ID,
-      tokenBProgram: TOKEN_PROGRAM_ID,
-      referralTokenAccount: null,
-    })
-    .transaction();
+  await signAndSendTransaction(svm, [instruction], user);
+  return { position, positionNftMint };
 }
 
-export function getDammV2RemainingAccounts(
-  svm: LiteSVM,
-  pool: PublicKey,
-  user: PublicKey,
-  userInputTokenAccount: PublicKey,
-  userTokenOutAccount: PublicKey,
-  tokenAProgram = TOKEN_PROGRAM_ID,
-  tokenBProgram = TOKEN_PROGRAM_ID,
-): Array<{
-  isSigner: boolean;
-  isWritable: boolean;
-  pubkey: PublicKey;
-}> {
-  const poolState = getDammV2Pool(svm, pool);
-
-  return [
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: derivePoolAuthority(),
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: pool,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: userInputTokenAccount,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: userTokenOutAccount,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: poolState.tokenAVault,
-    },
-    {
-      isSigner: false,
-      isWritable: true,
-      pubkey: poolState.tokenBVault,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: poolState.tokenAMint,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: poolState.tokenBMint,
-    },
-    {
-      isSigner: true,
-      isWritable: false,
-      pubkey: user,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: tokenAProgram,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: tokenBProgram,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: DAMM_V2_PROGRAM_ID,
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: deriveDammV2EventAuthority(),
-    },
-    {
-      isSigner: false,
-      isWritable: false,
-      pubkey: DAMM_V2_PROGRAM_ID,
-    },
-  ];
-}
-
-// Create a pool, add liquidity for `user`, and build (but not send) the remove-liquidity tx,
+// Create a pool, add liquidity for `user`, and build (but not send) the remove-liquidity instruction,
 // returning what a zap-out test needs to assert on balances afterwards.
 export async function setupPoolAndRemoveLiquidity(
   svm: LiteSVM,
-  admin: Keypair,
-  user: Keypair,
-  tokenAMint: PublicKey,
-  tokenBMint: PublicKey,
-  inputTokenMint: PublicKey,
+  admin: KeyPairSigner,
+  user: KeyPairSigner,
+  tokenAMint: Address,
+  tokenBMint: Address,
+  inputTokenMint: Address,
 ) {
   const pool = await createDammV2Pool({
     svm,
@@ -653,26 +394,13 @@ export async function setupPoolAndRemoveLiquidity(
 
   const userPosition = await createPositionAndAddLiquidity(svm, user, pool);
 
-  const tokenAAccount = getAssociatedTokenAddressSync(
-    tokenAMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-  const tokenBAccount = getAssociatedTokenAddressSync(
-    tokenBMint,
-    user.publicKey,
-    true,
-    TOKEN_PROGRAM_ID,
-  );
-
-  const removeLiquidityTx = await removeLiquidity(
+  const removeLiquidityIx = await removeLiquidity(
     svm,
-    user.publicKey,
+    user,
     pool,
     userPosition,
-    tokenAAccount,
-    tokenBAccount,
+    await getAssociatedTokenAddress(tokenAMint, user.address),
+    await getAssociatedTokenAddress(tokenBMint, user.address),
   );
 
   const poolState = getDammV2Pool(svm, pool);
@@ -698,24 +426,19 @@ export async function setupPoolAndRemoveLiquidity(
     poolState.liquidity,
   );
 
-  const isInputTokenA = poolState.tokenAMint.equals(inputTokenMint);
+  const isInputTokenA = poolState.tokenAMint === inputTokenMint;
   const estimatedAmountIn = isInputTokenA ? amountARemoved : amountBRemoved;
   const outputTokenMint = getDammV2OutputMint(poolState, inputTokenMint);
 
-  const inputTokenProgram = getTokenProgram(svm, inputTokenMint);
-  const outputTokenProgram = getTokenProgram(svm, outputTokenMint);
-
-  const userTokenInAccount = getAssociatedTokenAddressSync(
+  const userTokenInAccount = await getAssociatedTokenAddress(
     inputTokenMint,
-    user.publicKey,
-    true,
-    inputTokenProgram,
+    user.address,
+    getTokenProgram(svm, inputTokenMint),
   );
-  const userTokenOutAccount = getAssociatedTokenAddressSync(
+  const userTokenOutAccount = await getAssociatedTokenAddress(
     outputTokenMint,
-    user.publicKey,
-    true,
-    outputTokenProgram,
+    user.address,
+    getTokenProgram(svm, outputTokenMint),
   );
 
   const preUserTokenInBalance = getTokenBalance(svm, userTokenInAccount);
@@ -723,7 +446,7 @@ export async function setupPoolAndRemoveLiquidity(
 
   return {
     pool,
-    removeLiquidityTx,
+    removeLiquidityIx,
     userTokenInAccount,
     userTokenOutAccount,
     preUserTokenInBalance,

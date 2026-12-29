@@ -1,19 +1,44 @@
-import { Program, IdlTypes } from "@anchor-lang/core";
-import {
+import type {
   AccountMeta,
-  AddressLookupTableAccount,
-  Connection,
-  PublicKey,
-  TransactionInstruction,
-} from "@solana/web3.js";
-import BN from "bn.js";
-import { Zap } from "./idl/zap/idl";
-import Decimal from "decimal.js";
-import { SwapQuote, StrategyType } from "@meteora-ag/dlmm";
-import { PoolState } from "@meteora-ag/cp-amm-sdk";
-import { QuoteExactInResponse } from "@meteora-ag/dlmm-pro-sdk";
+  AccountSignerMeta,
+  Address,
+  AddressesByLookupTableAddress,
+  GetAccountInfoApi,
+  GetBlockTimeApi,
+  GetMinimumBalanceForRentExemptionApi,
+  GetMultipleAccountsApi,
+  GetProgramAccountsApi,
+  GetSlotApi,
+  GetTokenAccountsByOwnerApi,
+  Instruction,
+  Rpc,
+  TransactionSigner,
+} from "@solana/kit";
+import type { PoolState } from "@meteora-ag/cp-amm-sdk";
+import type { StrategyType, SwapQuote } from "@meteora-ag/dlmm";
+import type {
+  NullableOptions,
+  QuoteExactInResponse,
+} from "@meteora-ag/dlmm-pro-sdk";
+import type Decimal from "decimal.js";
+import type {
+  DlmmProLeftoverParameters,
+  DlmmProPositionRangeParameters,
+  DlmmProZapInParameters,
+  FeeLimit,
+  ZapOutParameters,
+} from "./generated";
 
-export type ZapProgram = Program<Zap>;
+/** The RPC methods the SDK calls, its own and those of the DAMM v2, DLMM and DLMM Pro SDKs. */
+export type ZapRpc = Rpc<
+  GetAccountInfoApi &
+    GetBlockTimeApi &
+    GetMinimumBalanceForRentExemptionApi &
+    GetMultipleAccountsApi &
+    GetProgramAccountsApi &
+    GetSlotApi &
+    GetTokenAccountsByOwnerApi
+>;
 
 /** Jupiter Swap API version used for quotes and swap instructions. */
 export enum JupiterApiVersion {
@@ -31,67 +56,65 @@ export type ZapConfig = {
 };
 
 ///// ZAPOUT TYPES /////
-export type ZapOutParameters = IdlTypes<Zap>["zapOutParameters"];
-
 export type ZapOutParams = {
-  userTokenInAccount: PublicKey;
+  userTokenInAccount: Address;
   zapOutParams: ZapOutParameters;
-  remainingAccounts: AccountMeta[];
-  ammProgram: PublicKey;
-  preInstructions: TransactionInstruction[];
-  postInstructions: TransactionInstruction[];
+  remainingAccounts: readonly (AccountMeta | AccountSignerMeta)[];
+  ammProgram: Address;
+  preInstructions: Instruction[];
+  postInstructions: Instruction[];
 };
 
 export type ZapOutThroughDammV2Params = {
-  user: PublicKey;
-  poolAddress: PublicKey;
-  inputMint: PublicKey;
-  outputMint: PublicKey;
-  inputTokenProgram: PublicKey;
-  outputTokenProgram: PublicKey;
-  amountIn: BN;
-  minimumSwapAmountOut: BN;
-  maxSwapAmount: BN;
+  user: TransactionSigner;
+  poolAddress: Address;
+  inputMint: Address;
+  outputMint: Address;
+  inputTokenProgram: Address;
+  outputTokenProgram: Address;
+  amountIn: bigint;
+  minimumSwapAmountOut: bigint;
+  maxSwapAmount: bigint;
   percentageToZapOut: number;
 };
 
 export type ZapOutThroughDlmmParams = {
-  user: PublicKey;
-  lbPairAddress: PublicKey;
-  inputMint: PublicKey;
-  outputMint: PublicKey;
-  inputTokenProgram: PublicKey;
-  outputTokenProgram: PublicKey;
-  amountIn: BN;
-  minimumSwapAmountOut: BN;
-  maxSwapAmount: BN;
+  user: TransactionSigner;
+  lbPairAddress: Address;
+  inputMint: Address;
+  outputMint: Address;
+  inputTokenProgram: Address;
+  outputTokenProgram: Address;
+  amountIn: bigint;
+  minimumSwapAmountOut: bigint;
+  maxSwapAmount: bigint;
   percentageToZapOut: number;
 };
 
 export type ZapOutThroughDlmmProParams = {
-  user: PublicKey;
-  poolAddress: PublicKey;
-  inputMint: PublicKey;
-  outputMint: PublicKey;
-  inputTokenProgram: PublicKey;
-  outputTokenProgram: PublicKey;
-  amountIn: BN;
-  minimumSwapAmountOut: BN;
-  maxSwapAmount: BN;
+  user: TransactionSigner;
+  poolAddress: Address;
+  inputMint: Address;
+  outputMint: Address;
+  inputTokenProgram: Address;
+  outputTokenProgram: Address;
+  amountIn: bigint;
+  minimumSwapAmountOut: bigint;
+  maxSwapAmount: bigint;
   percentageToZapOut: number;
 };
 
 export interface ZapOutThroughJupiterParams {
-  user: PublicKey;
-  inputMint: PublicKey;
-  outputMint: PublicKey;
-  inputTokenProgram: PublicKey;
-  outputTokenProgram: PublicKey;
+  user: TransactionSigner;
+  inputMint: Address;
+  outputMint: Address;
+  inputTokenProgram: Address;
+  outputTokenProgram: Address;
   /** Its `setupInstructions`, when present, add the token accounts the swap needs that the zap does not create. */
   jupiterSwapResponse: Pick<JupiterSwapInstructionResponse, "swapInstruction"> &
     Partial<Pick<JupiterSwapInstructions, "setupInstructions">> &
     JupiterAddressLookupTableFields;
-  maxSwapAmount: BN;
+  maxSwapAmount: bigint;
   percentageToZapOut: number;
 }
 
@@ -99,11 +122,11 @@ export interface ZapOutThroughJupiterParams {
 export type JupiterQueryParams = Record<string, string | number | boolean>;
 
 export type GetJupiterQuoteParams = {
-  inputMint: PublicKey;
-  outputMint: PublicKey;
-  amount: BN;
+  inputMint: Address;
+  outputMint: Address;
+  amount: bigint;
   /** Wallet the swap is built for. Sent as `taker` under v2, unused under v1. */
-  user: PublicKey;
+  user: Address;
   /**
    * Any other Jupiter query parameter, such as `slippageBps` or `maxAccounts`. The SDK forwards them
    * to Jupiter as-is and sends nothing else, so Jupiter uses its own default for every parameter not
@@ -117,9 +140,9 @@ export type GetJupiterQuoteParams = {
 };
 
 export type GetJupAndDammV2QuotesParams = {
-  connection: Connection;
-  user: PublicKey;
-  inputTokenMint: PublicKey;
+  rpc: ZapRpc;
+  user: Address;
+  inputTokenMint: Address;
   poolState: PoolState;
   tokenADecimal: number;
   tokenBDecimal: number;
@@ -247,29 +270,27 @@ export interface JupiterSwapInstructionResponse {
   };
 }
 
-export type ProgramStrategyType = IdlTypes<Zap>["strategyType"];
-
 //#region Zap In Types
 
 export type GetZapInDammV2DirectPoolParams = {
-  user: PublicKey;
-  inputTokenMint: PublicKey;
-  amountIn: BN;
-  pool: PublicKey;
-  positionNftMint: PublicKey;
+  user: TransactionSigner;
+  inputTokenMint: Address;
+  amountIn: bigint;
+  pool: Address;
+  positionNftMint: Address;
   maxSqrtPriceChangeBps: number;
   /** Max change of the pool sqrt price, in bps, after the zap in swaps through the pool. Defaults to `maxSqrtPriceChangeBps`. */
   maxSqrtPricePostSwapChangeBps?: number;
   /** Fails the zap in when it adds less liquidity than this to the position. `null` or omitted skips the check. */
-  minLiquidity?: BN | null;
+  minLiquidity?: bigint | null;
   maxTransferAmountExtendPercentage: number;
   slippageBps: number;
   dammV2Quote: {
-    swapInAmount: BN;
-    consumedInAmount: BN;
-    swapOutAmount: BN;
-    minSwapOutAmount: BN;
-    totalFee: BN;
+    swapInAmount: bigint;
+    consumedInAmount: bigint;
+    swapOutAmount: bigint;
+    minSwapOutAmount: bigint;
+    totalFee: bigint;
     priceImpact: Decimal;
   } | null;
   jupiterQuote: JupiterQuoteResponse | null;
@@ -281,16 +302,16 @@ export type GetZapInDammV2DirectPoolParams = {
 };
 
 export type GetZapInDammV2IndirectPoolParams = {
-  user: PublicKey;
-  inputTokenMint: PublicKey;
-  amountIn: BN;
-  pool: PublicKey;
-  positionNftMint: PublicKey;
+  user: TransactionSigner;
+  inputTokenMint: Address;
+  amountIn: bigint;
+  pool: Address;
+  positionNftMint: Address;
   maxSqrtPriceChangeBps: number;
   /** Max change of the pool sqrt price, in bps, after the zap in swaps through the pool. Defaults to `maxSqrtPriceChangeBps`. */
   maxSqrtPricePostSwapChangeBps?: number;
   /** Fails the zap in when it adds less liquidity than this to the position. `null` or omitted skips the check. */
-  minLiquidity?: BN | null;
+  minLiquidity?: bigint | null;
   maxTransferAmountExtendPercentage: number;
   slippageBps: number;
   jupiterQuoteToA: JupiterQuoteResponse | null;
@@ -308,30 +329,30 @@ export enum ZapInDammV2PoolSwapRoute {
 }
 
 export type ZapInDammV2DirectPoolParam = {
-  user: PublicKey;
-  pool: PublicKey;
-  position: PublicKey;
-  positionNftAccount: PublicKey;
-  tokenAMint: PublicKey;
-  tokenBMint: PublicKey;
-  tokenAVault: PublicKey;
-  tokenBVault: PublicKey;
-  tokenAProgram: PublicKey;
-  tokenBProgram: PublicKey;
+  user: TransactionSigner;
+  pool: Address;
+  position: Address;
+  positionNftAccount: Address;
+  tokenAMint: Address;
+  tokenBMint: Address;
+  tokenAVault: Address;
+  tokenBVault: Address;
+  tokenAProgram: Address;
+  tokenBProgram: Address;
   isDirectPool: boolean;
-  maxTransferAmount: BN;
-  preSqrtPrice: BN;
+  maxTransferAmount: bigint;
+  preSqrtPrice: bigint;
   maxSqrtPriceChangeBps: number;
   maxSqrtPricePostSwapChangeBps?: number;
-  minLiquidity?: BN | null;
-  amount: BN;
-  preInstructions: TransactionInstruction[];
-  swapInstructions: TransactionInstruction[];
-  addressLookupTableAccounts: AddressLookupTableAccount[];
-  cleanUpInstructions: TransactionInstruction[];
+  minLiquidity?: bigint | null;
+  amount: bigint;
+  preInstructions: Instruction[];
+  swapInstructions: Instruction[];
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
+  cleanUpInstructions: Instruction[];
   isTokenA?: boolean;
   swapInEstimate: {
-    inAmount: BN;
+    inAmount: bigint;
     route: ZapInDammV2PoolSwapRoute;
   };
 };
@@ -347,11 +368,11 @@ export type ZapInDammV2IndirectPoolParam = Omit<
   "maxTransferAmount" | "swapInEstimate"
 > & {
   swapType: SwapExternalType;
-  maxTransferAmountA: BN;
-  maxTransferAmountB: BN;
+  maxTransferAmountA: bigint;
+  maxTransferAmountB: bigint;
   swapInEstimate: {
-    inAmountA: BN;
-    inAmountB: BN;
+    inAmountA: bigint;
+    inAmountB: bigint;
     routeA: ZapInDammV2PoolSwapRoute;
     routeB: ZapInDammV2PoolSwapRoute;
   };
@@ -359,12 +380,13 @@ export type ZapInDammV2IndirectPoolParam = Omit<
 
 /**
  * Output of every Zap method that builds on-chain work. `instructions` must run in order but may be
- * split across transactions; `addressLookupTableAccounts` lets the client compile v0 transactions.
+ * split across transactions; `addressesByLookupTableAddress` lets the client compress them with the
+ * lookup tables.
  */
 export type ZapInstructionsResponse = {
-  instructions: TransactionInstruction[];
-  /** Lookup tables used by the instructions, each table once. Empty when no Jupiter swap is involved. */
-  addressLookupTableAccounts: AddressLookupTableAccount[];
+  instructions: Instruction[];
+  /** Addresses of the lookup tables used by the instructions. Empty when no Jupiter swap is involved. */
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
 };
 
 export enum DlmmDirectSwapQuoteRoute {
@@ -374,14 +396,14 @@ export enum DlmmDirectSwapQuoteRoute {
 
 export type SwapQuoteResult =
   | {
-      inAmount: BN;
-      outAmount: BN;
+      inAmount: bigint;
+      outAmount: bigint;
       route: DlmmDirectSwapQuoteRoute.Jupiter;
       originalQuote: JupiterQuoteResponse;
     }
   | {
-      inAmount: BN;
-      outAmount: BN;
+      inAmount: bigint;
+      outAmount: bigint;
       route: DlmmDirectSwapQuoteRoute.Dlmm;
       originalQuote: SwapQuote;
     };
@@ -399,11 +421,11 @@ export enum DlmmSingleSided {
 
 export interface EstimateDlmmDirectSwapParams {
   /** Wallet the swap is built for. Sent as Jupiter `taker` under v2. */
-  user: PublicKey;
-  amountIn: BN;
-  inputTokenMint: PublicKey;
-  lbPair: PublicKey;
-  connection: Connection;
+  user: Address;
+  amountIn: bigint;
+  inputTokenMint: Address;
+  lbPair: Address;
+  rpc: ZapRpc;
   swapSlippageBps: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -418,9 +440,9 @@ export interface EstimateDlmmDirectSwapParams {
 }
 
 export interface DlmmDirectSwapEstimateContext {
-  amountIn: BN;
-  inputTokenMint: PublicKey;
-  lbPair: PublicKey;
+  amountIn: bigint;
+  inputTokenMint: Address;
+  lbPair: Address;
   swapSlippageBps: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -430,10 +452,10 @@ export interface DlmmDirectSwapEstimateContext {
 
 export interface DlmmDirectEstimateResult {
   swapType: DlmmSwapType;
-  swapAmount: BN;
-  expectedOutput: BN;
-  postSwapX: BN;
-  postSwapY: BN;
+  swapAmount: bigint;
+  expectedOutput: bigint;
+  postSwapX: bigint;
+  postSwapY: bigint;
   quote: SwapQuoteResult | null;
 }
 
@@ -444,10 +466,10 @@ export interface DlmmDirectSwapEstimate {
 
 export interface EstimateDlmmRebalanceSwapParams {
   /** Wallet the swap is built for. Sent as Jupiter `taker` under v2. */
-  user: PublicKey;
-  position: PublicKey;
-  lbPair: PublicKey;
-  connection: Connection;
+  user: Address;
+  position: Address;
+  lbPair: Address;
+  rpc: ZapRpc;
   minDeltaId: number;
   maxDeltaId: number;
   swapSlippageBps: number;
@@ -461,8 +483,8 @@ export interface EstimateDlmmRebalanceSwapParams {
 }
 
 export interface DlmmDirectRebalanceEstimateContext {
-  lbPair: PublicKey;
-  position: PublicKey;
+  lbPair: Address;
+  position: Address;
   swapSlippageBps: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -477,11 +499,11 @@ export interface DlmmDirectRebalanceEstimate {
 
 export interface EstimateDlmmIndirectSwapParams {
   /** Wallet the swap is built for. Sent as Jupiter `taker` under v2. */
-  user: PublicKey;
-  amountIn: BN;
-  inputTokenMint: PublicKey;
-  lbPair: PublicKey;
-  connection: Connection;
+  user: Address;
+  amountIn: bigint;
+  inputTokenMint: Address;
+  lbPair: Address;
+  rpc: ZapRpc;
   swapSlippageBps: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -498,16 +520,16 @@ export interface EstimateDlmmIndirectSwapParams {
 export interface DlmmIndirectSwapEstimateResult {
   swapToX: JupiterQuoteResponse | null;
   swapToY: JupiterQuoteResponse | null;
-  swapAmountToX: BN;
-  swapAmountToY: BN;
-  postSwapX: BN;
-  postSwapY: BN;
+  swapAmountToX: bigint;
+  swapAmountToY: bigint;
+  postSwapX: bigint;
+  postSwapY: bigint;
 }
 
 export interface DlmmIndirectSwapEstimateContext {
-  amountIn: BN;
-  inputTokenMint: PublicKey;
-  lbPair: PublicKey;
+  amountIn: bigint;
+  inputTokenMint: Address;
+  lbPair: Address;
   swapSlippageBps: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -521,9 +543,9 @@ export interface DlmmIndirectSwapEstimate {
 }
 
 export interface RebalanceDlmmPositionParams {
-  lbPair: PublicKey;
-  position: PublicKey;
-  user: PublicKey;
+  lbPair: Address;
+  position: Address;
+  user: TransactionSigner;
   minDeltaId: number;
   maxDeltaId: number;
   liquiditySlippageBps: number;
@@ -536,21 +558,21 @@ export interface RebalanceDlmmPositionParams {
 export interface RebalanceDlmmPositionResponse extends ZapInstructionsResponse {
   estimation: {
     currentBalances: {
-      tokenX: BN;
-      tokenY: BN;
+      tokenX: bigint;
+      tokenY: bigint;
     };
     afterSwap: {
-      tokenX: BN;
-      tokenY: BN;
+      tokenX: bigint;
+      tokenY: bigint;
     };
   };
 }
 
 export interface GetZapInDlmmIndirectParams {
-  user: PublicKey;
-  lbPair: PublicKey;
-  inputTokenMint: PublicKey;
-  amountIn: BN;
+  user: TransactionSigner;
+  lbPair: Address;
+  inputTokenMint: Address;
+  amountIn: bigint;
   maxActiveBinSlippage: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -563,10 +585,10 @@ export interface GetZapInDlmmIndirectParams {
 }
 
 export interface GetZapInDlmmDirectParams {
-  user: PublicKey;
-  lbPair: PublicKey;
-  inputTokenMint: PublicKey;
-  amountIn: BN;
+  user: TransactionSigner;
+  lbPair: Address;
+  inputTokenMint: Address;
+  amountIn: bigint;
   maxActiveBinSlippage: number;
   minDeltaId: number;
   maxDeltaId: number;
@@ -579,61 +601,55 @@ export interface GetZapInDlmmDirectParams {
 }
 
 export type ZapInDlmmIndirectPoolParam = {
-  user: PublicKey;
-  lbPair: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  tokenXProgram: PublicKey;
-  tokenYProgram: PublicKey;
+  user: TransactionSigner;
+  lbPair: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  tokenXProgram: Address;
+  tokenYProgram: Address;
   activeId: number;
   minDeltaId: number;
   maxDeltaId: number;
   maxActiveBinSlippage: number;
   favorXInActiveId: boolean;
   strategy: StrategyType;
-  maxTransferAmountX: BN;
-  maxTransferAmountY: BN;
-  preInstructions: TransactionInstruction[];
-  swapInstructions: TransactionInstruction[];
-  addressLookupTableAccounts: AddressLookupTableAccount[];
-  cleanUpInstructions: TransactionInstruction[];
+  maxTransferAmountX: bigint;
+  maxTransferAmountY: bigint;
+  preInstructions: Instruction[];
+  swapInstructions: Instruction[];
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
+  cleanUpInstructions: Instruction[];
   binArrays: AccountMeta[];
-  binArrayBitmapExtension: PublicKey | null;
+  binArrayBitmapExtension: Address | null;
   isDirectRoute: boolean;
   singleSided?: DlmmSingleSided;
 };
 
 export type ZapInDlmmDirectPoolParam = {
-  user: PublicKey;
-  lbPair: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  tokenXProgram: PublicKey;
-  tokenYProgram: PublicKey;
+  user: TransactionSigner;
+  lbPair: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  tokenXProgram: Address;
+  tokenYProgram: Address;
   activeId: number;
   minDeltaId: number;
   maxDeltaId: number;
   maxActiveBinSlippage: number;
   favorXInActiveId: boolean;
   strategy: StrategyType;
-  amount: BN;
-  maxTransferAmount: BN;
-  preInstructions: TransactionInstruction[];
-  swapInstructions: TransactionInstruction[];
-  addressLookupTableAccounts: AddressLookupTableAccount[];
-  cleanUpInstructions: TransactionInstruction[];
+  amount: bigint;
+  maxTransferAmount: bigint;
+  preInstructions: Instruction[];
+  swapInstructions: Instruction[];
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
+  cleanUpInstructions: Instruction[];
   binArrays: AccountMeta[];
-  binArrayBitmapExtension: PublicKey | null;
+  binArrayBitmapExtension: Address | null;
   isDirectRoute: boolean;
   isTokenX: boolean;
   singleSided?: DlmmSingleSided;
 };
-
-export type DlmmProZapInParameters = IdlTypes<Zap>["dlmmProZapInParameters"];
-export type DlmmProPositionRangeParameters =
-  IdlTypes<Zap>["dlmmProPositionRangeParameters"];
-export type DlmmProLeftoverParameters =
-  IdlTypes<Zap>["dlmmProLeftoverParameters"];
 
 export enum DlmmProDirectSwapQuoteRoute {
   Jupiter,
@@ -642,14 +658,14 @@ export enum DlmmProDirectSwapQuoteRoute {
 
 export type DlmmProSwapQuoteResult =
   | {
-      inAmount: BN;
-      outAmount: BN;
+      inAmount: bigint;
+      outAmount: bigint;
       route: DlmmProDirectSwapQuoteRoute.Jupiter;
       originalQuote: JupiterQuoteResponse;
     }
   | {
-      inAmount: BN;
-      outAmount: BN;
+      inAmount: bigint;
+      outAmount: bigint;
       route: DlmmProDirectSwapQuoteRoute.DlmmPro;
       originalQuote: QuoteExactInResponse;
     };
@@ -661,16 +677,16 @@ export interface DlmmProZapInEstimate {
    * Expected multiplier, each range gets `multiplier * weight` liquidity. Derive
    * `minMultiplier` from it, minus your tolerance.
    */
-  multiplier: BN;
+  multiplier: bigint;
 }
 
 export interface EstimateDlmmProDirectSwapParams {
   /** Wallet the swap is built for. Sent as Jupiter `taker` under v2. */
-  user: PublicKey;
-  amountIn: BN;
-  inputTokenMint: PublicKey;
-  pool: PublicKey;
-  connection: Connection;
+  user: Address;
+  amountIn: bigint;
+  inputTokenMint: Address;
+  pool: Address;
+  rpc: ZapRpc;
   swapSlippageBps: number;
   /** Position ranges in absolute tick ids, for example `buildLiquidityShape(...).ranges` of the DLMM Pro SDK. */
   ranges: DlmmProPositionRangeParameters[];
@@ -683,19 +699,19 @@ export interface EstimateDlmmProDirectSwapParams {
 }
 
 export interface DlmmProDirectSwapEstimateContext {
-  amountIn: BN;
-  inputTokenMint: PublicKey;
-  pool: PublicKey;
+  amountIn: bigint;
+  inputTokenMint: Address;
+  pool: Address;
   swapSlippageBps: number;
   ranges: DlmmProPositionRangeParameters[];
 }
 
 export interface DlmmProDirectEstimateResult extends DlmmProZapInEstimate {
   swapType: DlmmSwapType;
-  swapAmount: BN;
-  expectedOutput: BN;
-  postSwapX: BN;
-  postSwapY: BN;
+  swapAmount: bigint;
+  expectedOutput: bigint;
+  postSwapX: bigint;
+  postSwapY: bigint;
   quote: DlmmProSwapQuoteResult | null;
 }
 
@@ -718,15 +734,15 @@ export interface DlmmProIndirectSwapEstimate {
 }
 
 type GetZapInDlmmProParams = {
-  user: PublicKey;
-  pool: PublicKey;
-  inputTokenMint: PublicKey;
-  amountIn: BN;
+  user: TransactionSigner;
+  pool: Address;
+  inputTokenMint: Address;
+  amountIn: bigint;
   ranges: DlmmProPositionRangeParameters[];
   /** Max distance between the estimated pool tick and the pool tick when the zap in executes. */
   maxTickSlippage: number;
   /** Fails the zap in when its multiplier is below it. `null` or omitted skips the check. */
-  minMultiplier?: BN | null;
+  minMultiplier?: bigint | null;
   /** Single sided ranges for what the shape does not take. Without them it stays with the user. */
   leftover?: DlmmProLeftoverParameters | null;
   swapSlippageBps: number;
@@ -742,50 +758,50 @@ export type GetZapInDlmmProIndirectParams = GetZapInDlmmProParams & {
 };
 
 type ZapInDlmmProPoolParam = {
-  user: PublicKey;
-  pool: PublicKey;
-  tokenXMint: PublicKey;
-  tokenYMint: PublicKey;
-  tokenXProgram: PublicKey;
-  tokenYProgram: PublicKey;
-  zapInParameters: DlmmProZapInParameters;
-  preInstructions: TransactionInstruction[];
-  swapInstructions: TransactionInstruction[];
-  addressLookupTableAccounts: AddressLookupTableAccount[];
-  cleanUpInstructions: TransactionInstruction[];
+  user: TransactionSigner;
+  pool: Address;
+  tokenXMint: Address;
+  tokenYMint: Address;
+  tokenXProgram: Address;
+  tokenYProgram: Address;
+  zapInParameters: NullableOptions<DlmmProZapInParameters>;
+  preInstructions: Instruction[];
+  swapInstructions: Instruction[];
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
+  cleanUpInstructions: Instruction[];
   tickArrays: AccountMeta[];
-  tickArrayBitmapExtension: PublicKey | null;
+  tickArrayBitmapExtension: Address | null;
 };
 
 export type ZapInDlmmProDirectPoolParam = ZapInDlmmProPoolParam & {
   isDirectRoute: true;
   isTokenX: boolean;
-  amount: BN;
-  maxTransferAmount: BN;
+  amount: bigint;
+  maxTransferAmount: bigint;
 };
 
 export type ZapInDlmmProIndirectPoolParam = ZapInDlmmProPoolParam & {
   isDirectRoute: false;
-  maxTransferAmountX: BN;
-  maxTransferAmountY: BN;
+  maxTransferAmountX: bigint;
+  maxTransferAmountY: bigint;
 };
 
 //#endregion Zap In Types
 
 //#region DLMM Pro Crossed Limit Order Types
 
-export type DlmmProFeeLimit = IdlTypes<Zap>["feeLimit"];
+export type DlmmProFeeLimit = NullableOptions<FeeLimit>;
 
 export type OpenDlmmProCrossedLimitOrderParams = {
   /** Owner of the tokens and of the limit order. Also pays the rent. */
-  user: PublicKey;
-  pool: PublicKey;
+  user: TransactionSigner;
+  pool: Address;
   /** NFT mint of the limit order. It must sign the transaction, also when no order is placed. */
-  nftMint: PublicKey;
+  nftMint: TransactionSigner;
   /** An ask sells token X at `tickId` or higher, a bid buys token X with token Y at `tickId` or lower. */
   isAskSide: boolean;
   /** Input amount, token X for an ask and token Y for a bid, including the Token 2022 transfer fee. */
-  amount: BN;
+  amount: bigint;
   /** Tick of the order and price limit of the swap. Must be a multiple of the pool tick spacing. */
   tickId: number;
   /** Fee bounds of the swap. No bound when omitted. */

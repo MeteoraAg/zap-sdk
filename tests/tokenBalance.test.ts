@@ -1,27 +1,27 @@
-import BN from "bn.js";
 import {
-  ACCOUNT_SIZE,
-  AccountLayout,
+  createNoopSigner,
+  createSolanaRpcFromTransport,
+  generateKeyPairSigner,
+  getBase64Decoder,
+  none,
+  type Address,
+} from "@solana/kit";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import {
   AccountState,
-  getAssociatedTokenAddressSync,
-  MINT_SIZE,
-  NATIVE_MINT,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-  TokenInvalidAccountError,
-  TokenInvalidAccountSizeError,
-} from "@solana/spl-token";
-import {
-  AccountInfo,
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-} from "@solana/web3.js";
-import { expect } from "chai";
+  getMintSize,
+  getTokenEncoder,
+  getTokenSize,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import { beforeAll, describe, it, expect } from "vitest";
 
 import { getTokenAccountBalance } from "../src/helpers/token";
+import type { ZapRpc } from "../src/types";
 import { Zap } from "../src/zap";
+import { getAssociatedTokenAddress } from "./helpers";
 
 const RENT = 2_039_280;
 // Token-2022 `AccountType`, the byte after the base token account or the padded mint
@@ -29,55 +29,67 @@ const MINT_TYPE = 1;
 const ACCOUNT_TYPE = 2;
 const RAW_AMOUNT = BigInt("10000000000000000001");
 
-function tokenAccount(mint: PublicKey, owner: PublicKey, programId: PublicKey) {
-  const data = Buffer.alloc(ACCOUNT_SIZE);
-  AccountLayout.encode(
-    {
-      mint,
-      owner,
-      amount: RAW_AMOUNT,
-      delegateOption: 0,
-      delegate: PublicKey.default,
-      state: AccountState.Initialized,
-      isNativeOption: 0,
-      isNative: BigInt(0),
-      delegatedAmount: BigInt(0),
-      closeAuthorityOption: 0,
-      closeAuthority: PublicKey.default,
-    },
-    data,
-  );
-  return account(programId, data);
-}
+type Account = { owner: Address; data: Uint8Array; lamports: number };
 
-function account(
-  owner: PublicKey,
-  data: Buffer,
-  lamports = RENT,
-): AccountInfo<Buffer> {
-  return {
+function tokenAccount(mint: Address, owner: Address, programId: Address) {
+  const data = getTokenEncoder().encode({
+    mint,
     owner,
-    data,
-    lamports,
-    executable: false,
-    rentEpoch: 0,
-  };
+    amount: RAW_AMOUNT,
+    delegate: none(),
+    state: AccountState.Initialized,
+    isNative: none(),
+    delegatedAmount: 0n,
+    closeAuthority: none(),
+    extensions: none(),
+  });
+  return account(programId, new Uint8Array(data));
 }
 
-function connectionFor(
-  accounts: Map<string, AccountInfo<Buffer> | "throw">,
-  rent = RENT,
-): Connection {
-  return {
-    getAccountInfo: async (pubkey: PublicKey) => {
-      const accountInfo = accounts.get(pubkey.toBase58());
+function account(owner: Address, data: Uint8Array, lamports = RENT): Account {
+  return { owner, data, lamports };
+}
+
+function rpcFor(
+  accounts: Map<string, Account | "throw">,
+  rent: number | "throw" = RENT,
+): ZapRpc {
+  return createSolanaRpcFromTransport(
+    async <TResponse>({ payload }: { payload: unknown }) => {
+      const { id, method, params } = payload as {
+        id: string;
+        method: string;
+        params: [Address];
+      };
+      const ok = (result: unknown) =>
+        ({ jsonrpc: "2.0", id, result }) as TResponse;
+
+      if (method === "getMinimumBalanceForRentExemption") {
+        if (rent === "throw") {
+          throw new Error("503");
+        }
+        return ok(rent);
+      }
+
+      const accountInfo = accounts.get(params[0]);
       if (accountInfo === "throw") {
         throw new Error("503");
       }
-      return accountInfo ?? null;
+      return ok({
+        context: { slot: 0 },
+        value: accountInfo
+          ? {
+              owner: accountInfo.owner,
+              data: [getBase64Decoder().decode(accountInfo.data), "base64"],
+              lamports: accountInfo.lamports,
+              executable: false,
+              rentEpoch: 0,
+              space: accountInfo.data.length,
+            }
+          : null,
+      });
     },
-    getMinimumBalanceForRentExemption: async () => rent,
-  } as unknown as Connection;
+  );
 }
 
 async function thrown(run: () => Promise<unknown>): Promise<Error | undefined> {
@@ -90,55 +102,55 @@ async function thrown(run: () => Promise<unknown>): Promise<Error | undefined> {
 }
 
 describe("token account balance", () => {
-  const owner = Keypair.generate().publicKey;
-  const mint = Keypair.generate().publicKey;
+  let owner: Address;
+  let mint: Address;
 
-  it("returns zero when the account is missing", async () => {
-    const ata = getAssociatedTokenAddressSync(
-      mint,
-      owner,
-      true,
-      TOKEN_PROGRAM_ID,
-    );
-    const balance = await getTokenAccountBalance(
-      connectionFor(new Map()),
-      ata,
-      { mint, owner, tokenProgram: TOKEN_PROGRAM_ID },
-    );
-    expect(balance).to.equal("0");
+  beforeAll(async () => {
+    owner = (await generateKeyPairSigner()).address;
+    mint = (await generateKeyPairSigner()).address;
   });
 
-  for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
-    const name = programId.equals(TOKEN_PROGRAM_ID)
-      ? "spl token"
-      : "token-2022";
+  it("returns zero when the account is missing", async () => {
+    const ata = await getAssociatedTokenAddress(
+      mint,
+      owner,
+      TOKEN_PROGRAM_ADDRESS,
+    );
+    const balance = await getTokenAccountBalance(rpcFor(new Map()), ata, {
+      mint,
+      owner,
+      tokenProgram: TOKEN_PROGRAM_ADDRESS,
+    });
+    expect(balance).toBe(0n);
+  });
+
+  for (const programId of [TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS]) {
+    const name =
+      programId === TOKEN_PROGRAM_ADDRESS ? "spl token" : "token-2022";
     it(`returns the raw ${name} amount`, async () => {
-      const ata = getAssociatedTokenAddressSync(mint, owner, true, programId);
+      const ata = await getAssociatedTokenAddress(mint, owner, programId);
       const balance = await getTokenAccountBalance(
-        connectionFor(
-          new Map([[ata.toBase58(), tokenAccount(mint, owner, programId)]]),
-        ),
+        rpcFor(new Map([[ata, tokenAccount(mint, owner, programId)]])),
         ata,
       );
-      expect(balance).to.equal(RAW_AMOUNT.toString());
+      expect(balance).toBe(RAW_AMOUNT);
     });
   }
 
   it("returns the raw amount of a token-2022 account with extensions", async () => {
-    const ata = getAssociatedTokenAddressSync(
+    const ata = await getAssociatedTokenAddress(
       mint,
       owner,
-      true,
-      TOKEN_2022_PROGRAM_ID,
+      TOKEN_2022_PROGRAM_ADDRESS,
     );
-    const { data } = tokenAccount(mint, owner, TOKEN_2022_PROGRAM_ID);
+    const { data } = tokenAccount(mint, owner, TOKEN_2022_PROGRAM_ADDRESS);
     const balance = await getTokenAccountBalance(
-      connectionFor(
+      rpcFor(
         new Map([
           [
-            ata.toBase58(),
+            ata,
             account(
-              TOKEN_2022_PROGRAM_ID,
+              TOKEN_2022_PROGRAM_ADDRESS,
               Buffer.concat([data, Buffer.from([ACCOUNT_TYPE, 0, 0, 0, 0])]),
             ),
           ],
@@ -146,189 +158,158 @@ describe("token account balance", () => {
       ),
       ata,
     );
-    expect(balance).to.equal(RAW_AMOUNT.toString());
+    expect(balance).toBe(RAW_AMOUNT);
   });
 
   // A token-2022 mint with extensions is padded to the token account size, so only its account
   // type tells it from a token account.
-  for (const { name, programId, data, errorType } of [
+  for (const { name, programId, data } of [
     {
       name: "an spl token mint",
-      programId: TOKEN_PROGRAM_ID,
-      data: Buffer.alloc(MINT_SIZE),
-      errorType: TokenInvalidAccountSizeError,
+      programId: TOKEN_PROGRAM_ADDRESS,
+      data: Buffer.alloc(getMintSize()),
     },
     {
       name: "a token-2022 mint with extensions",
-      programId: TOKEN_2022_PROGRAM_ID,
+      programId: TOKEN_2022_PROGRAM_ADDRESS,
       data: Buffer.concat([
-        Buffer.alloc(ACCOUNT_SIZE),
+        Buffer.alloc(getTokenSize()),
         Buffer.from([MINT_TYPE, 0, 0, 0, 0]),
       ]),
-      errorType: TokenInvalidAccountError,
     },
   ]) {
     it(`throws when the account is ${name}`, async () => {
-      const address = Keypair.generate().publicKey;
+      const address = (await generateKeyPairSigner()).address;
       const error = await thrown(() =>
         getTokenAccountBalance(
-          connectionFor(
-            new Map([[address.toBase58(), account(programId, data)]]),
-          ),
+          rpcFor(new Map([[address, account(programId, data)]])),
           address,
         ),
       );
-      expect(error).to.be.instanceOf(errorType);
+      expect(error?.message).toBe(`Could not read token account ${address}`);
     });
   }
 
   it("returns zero for an uninitialized associated token account", async () => {
-    const ata = getAssociatedTokenAddressSync(
+    const ata = await getAssociatedTokenAddress(
       mint,
       owner,
-      true,
-      TOKEN_PROGRAM_ID,
+      TOKEN_PROGRAM_ADDRESS,
     );
     const balance = await getTokenAccountBalance(
-      connectionFor(
+      rpcFor(
         new Map([
-          [
-            ata.toBase58(),
-            account(SystemProgram.programId, Buffer.alloc(0), RENT + 50),
-          ],
+          [ata, account(SYSTEM_PROGRAM_ADDRESS, Buffer.alloc(0), RENT + 50)],
         ]),
       ),
       ata,
-      { mint, owner, tokenProgram: TOKEN_PROGRAM_ID },
+      { mint, owner, tokenProgram: TOKEN_PROGRAM_ADDRESS },
     );
-    expect(balance).to.equal("0");
+    expect(balance).toBe(0n);
   });
 
   describe("uninitialized wrapped SOL account", () => {
-    const ata = getAssociatedTokenAddressSync(
-      NATIVE_MINT,
-      owner,
-      true,
-      TOKEN_PROGRAM_ID,
-    );
-    const balanceWith = (lamports: number, rent = RENT) =>
-      getTokenAccountBalance(
-        connectionFor(
+    const balanceWith = async (
+      lamports: number,
+      rent: number | "throw" = RENT,
+    ) => {
+      const ata = await getAssociatedTokenAddress(NATIVE_MINT, owner);
+      return getTokenAccountBalance(
+        rpcFor(
           new Map([
-            [
-              ata.toBase58(),
-              account(SystemProgram.programId, Buffer.alloc(0), lamports),
-            ],
+            [ata, account(SYSTEM_PROGRAM_ADDRESS, Buffer.alloc(0), lamports)],
           ]),
           rent,
         ),
         ata,
-        { mint: NATIVE_MINT, owner, tokenProgram: TOKEN_PROGRAM_ID },
+        { mint: NATIVE_MINT, owner, tokenProgram: TOKEN_PROGRAM_ADDRESS },
       );
+    };
 
     it("keeps the lamports above rent", async () => {
-      expect(await balanceWith(RENT + 12345)).to.equal("12345");
+      expect(await balanceWith(RENT + 12345)).toBe(12345n);
     });
 
     for (const lamports of [RENT, RENT - 1]) {
       it(`returns zero with ${lamports === RENT ? "exactly" : "less than"} rent`, async () => {
-        expect(await balanceWith(lamports)).to.equal("0");
+        expect(await balanceWith(lamports)).toBe(0n);
       });
     }
 
-    // web3.js returns 0 for the rent lookup when the RPC answers with an error.
     it("throws when the rent lookup fails", async () => {
-      const error = await thrown(() => balanceWith(RENT + 12345, 0));
-      expect(error?.message).to.equal(
-        "Could not read the rent-exempt minimum of a token account",
-      );
+      const error = await thrown(() => balanceWith(RENT + 12345, "throw"));
+      expect(error?.message).toBe("503");
     });
   });
 
   it("throws for an uninitialized account without the associated token account details", async () => {
-    const ata = getAssociatedTokenAddressSync(
+    const ata = await getAssociatedTokenAddress(
       mint,
       owner,
-      true,
-      TOKEN_PROGRAM_ID,
+      TOKEN_PROGRAM_ADDRESS,
     );
     const error = await thrown(() =>
       getTokenAccountBalance(
-        connectionFor(
-          new Map([
-            [ata.toBase58(), account(SystemProgram.programId, Buffer.alloc(0))],
-          ]),
+        rpcFor(
+          new Map([[ata, account(SYSTEM_PROGRAM_ADDRESS, Buffer.alloc(0))]]),
         ),
         ata,
       ),
     );
-    expect(error?.message).to.equal(
-      `Could not read token account ${ata.toBase58()}`,
-    );
+    expect(error?.message).toBe(`Could not read token account ${ata}`);
   });
 
   it("throws when the account is not the associated token account", async () => {
-    const other = Keypair.generate().publicKey;
+    const other = (await generateKeyPairSigner()).address;
     const error = await thrown(() =>
       getTokenAccountBalance(
-        connectionFor(
-          new Map([
-            [
-              other.toBase58(),
-              account(SystemProgram.programId, Buffer.alloc(0)),
-            ],
-          ]),
+        rpcFor(
+          new Map([[other, account(SYSTEM_PROGRAM_ADDRESS, Buffer.alloc(0))]]),
         ),
         other,
-        { mint, owner, tokenProgram: TOKEN_PROGRAM_ID },
+        { mint, owner, tokenProgram: TOKEN_PROGRAM_ADDRESS },
       ),
     );
-    expect(error?.message).to.equal(
-      `Could not read token account ${other.toBase58()}`,
-    );
+    expect(error?.message).toBe(`Could not read token account ${other}`);
   });
 
   it("throws when the account lookup fails", async () => {
-    const ata = getAssociatedTokenAddressSync(
+    const ata = await getAssociatedTokenAddress(
       mint,
       owner,
-      true,
-      TOKEN_PROGRAM_ID,
+      TOKEN_PROGRAM_ADDRESS,
     );
     const error = await thrown(() =>
-      getTokenAccountBalance(
-        connectionFor(new Map([[ata.toBase58(), "throw"]])),
-        ata,
-        { mint, owner, tokenProgram: TOKEN_PROGRAM_ID },
-      ),
+      getTokenAccountBalance(rpcFor(new Map([[ata, "throw"]])), ata, {
+        mint,
+        owner,
+        tokenProgram: TOKEN_PROGRAM_ADDRESS,
+      }),
     );
-    expect(error?.message).to.equal("503");
+    expect(error?.message).toBe("503");
   });
 
   it("zapOutThroughJupiter throws when the balance lookup fails", async () => {
-    const zap = new Zap({
-      getAccountInfo: async () => {
-        throw new Error("503");
-      },
-    } as unknown as Connection);
+    const inputTokenAccount = await getAssociatedTokenAddress(mint, owner);
+    const zap = new Zap(rpcFor(new Map([[inputTokenAccount, "throw"]])));
     const error = await thrown(() =>
       zap.zapOutThroughJupiter({
-        user: owner,
+        user: createNoopSigner(owner),
         inputMint: mint,
         outputMint: NATIVE_MINT,
-        inputTokenProgram: TOKEN_PROGRAM_ID,
-        outputTokenProgram: TOKEN_PROGRAM_ID,
+        inputTokenProgram: TOKEN_PROGRAM_ADDRESS,
+        outputTokenProgram: TOKEN_PROGRAM_ADDRESS,
         jupiterSwapResponse: {
           swapInstruction: {
-            programId: TOKEN_PROGRAM_ID.toBase58(),
+            programId: TOKEN_PROGRAM_ADDRESS,
             accounts: [],
             data: "",
           },
         },
-        maxSwapAmount: new BN(1),
+        maxSwapAmount: 1n,
         percentageToZapOut: 100,
       }),
     );
-    expect(error?.message).to.equal("503");
+    expect(error?.message).toBe("503");
   });
 });

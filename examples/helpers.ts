@@ -1,24 +1,44 @@
 import {
-  AddressLookupTableAccount,
-  ComputeBudgetProgram,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  TransactionInstruction,
-  TransactionMessage,
-  VersionedTransaction,
-} from "@solana/web3.js";
+  address,
+  appendTransactionMessageInstructions,
+  assertIsSendableTransaction,
+  assertIsTransactionWithBlockhashLifetime,
+  compressTransactionMessageUsingAddressLookupTables,
+  createKeyPairSignerFromBytes,
+  createSolanaRpcSubscriptions,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  getSignatureFromTransaction,
+  isTransactionMessageWithinSizeLimit,
+  pipe,
+  sendAndConfirmTransactionFactory,
+  setTransactionMessageComputeUnitLimit,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  type AddressesByLookupTableAddress,
+  type GetEpochInfoApi,
+  type GetSignatureStatusesApi,
+  type Instruction,
+  type KeyPairSigner,
+  type Rpc,
+  type SendTransactionApi,
+  type SimulateTransactionApi,
+  type Transaction,
+  type TransactionSigner,
+} from "@solana/kit";
+import { getTransferSolInstruction } from "@solana-program/system";
 import { readFileSync } from "fs";
+import { RPC_URL } from "./constants";
 
 // https://jito-foundation.gitbook.io/mev/mev-payment-and-distribution/on-chain-addresses
-const JITO_TIP_ACCOUNT = new PublicKey(
+const JITO_TIP_ACCOUNT = address(
   "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
 );
 
-// Loads a Keypair from the Solana CLI keypair JSON file whose path is stored in the given env var
-export function loadKeypairFromEnv(
+// Loads a signer from the Solana CLI keypair JSON file whose path is stored in the given env var
+export async function loadKeypairFromEnv(
   envVar: string = "SECRET_KEY_PATH",
-): Keypair {
+): Promise<KeyPairSigner> {
   const keypairPath = process.env[envVar];
   if (!keypairPath) {
     throw new Error(
@@ -26,79 +46,76 @@ export function loadKeypairFromEnv(
     );
   }
   const secretKey = JSON.parse(readFileSync(keypairPath, "utf-8"));
-  return Keypair.fromSecretKey(Uint8Array.from(secretKey));
+  return createKeyPairSignerFromBytes(Uint8Array.from(secretKey));
 }
 
 export function createJitoTipIx({
   payer,
   lamports,
 }: {
-  payer: PublicKey;
+  payer: TransactionSigner;
   lamports: string;
 }) {
-  return SystemProgram.transfer({
-    fromPubkey: payer,
-    toPubkey: JITO_TIP_ACCOUNT,
-    lamports: BigInt(lamports),
+  return getTransferSolInstruction({
+    source: payer,
+    destination: JITO_TIP_ACCOUNT,
+    amount: BigInt(lamports),
   });
 }
 
-// Transaction size limit in bytes.
-const MAX_TRANSACTION_SIZE = 1232;
+type LatestBlockhash = Parameters<
+  typeof setTransactionMessageLifetimeUsingBlockhash
+>[0];
 
-function compileV0Transaction(
-  payer: PublicKey,
-  blockhash: string,
-  instructions: TransactionInstruction[],
-  addressLookupTableAccounts: AddressLookupTableAccount[],
-): VersionedTransaction | null {
-  try {
-    const transaction = new VersionedTransaction(
-      new TransactionMessage({
-        payerKey: payer,
-        recentBlockhash: blockhash,
-        instructions,
-      }).compileToV0Message(addressLookupTableAccounts),
-    );
-    return transaction.serialize().length <= MAX_TRANSACTION_SIZE
-      ? transaction
-      : null;
-  } catch {
-    return null;
-  }
+export function buildV0TransactionMessage({
+  payer,
+  latestBlockhash,
+  instructions,
+  addressesByLookupTableAddress,
+  computeUnitLimit,
+}: {
+  payer: TransactionSigner;
+  latestBlockhash: LatestBlockhash;
+  instructions: Instruction[];
+  addressesByLookupTableAddress: AddressesByLookupTableAddress;
+  computeUnitLimit?: number;
+}) {
+  return pipe(
+    createTransactionMessage({ version: 0 }),
+    (m) => setTransactionMessageFeePayerSigner(payer, m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+    (m) => setTransactionMessageComputeUnitLimit(computeUnitLimit, m),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) =>
+      compressTransactionMessageUsingAddressLookupTables(
+        m,
+        addressesByLookupTableAddress,
+      ),
+  );
 }
 
 // Packs `instructions` in order into as few v0 transactions as fit. The Zap SDK returns its
 // instructions in execution order, and any split that keeps the order is valid.
 // When `computeUnitLimit` is given, every transaction starts with that compute unit limit.
 export function buildV0Transactions({
-  payer,
-  blockhash,
   instructions,
-  addressLookupTableAccounts,
-  computeUnitLimit,
-}: {
-  payer: PublicKey;
-  blockhash: string;
-  instructions: TransactionInstruction[];
-  addressLookupTableAccounts: AddressLookupTableAccount[];
-  computeUnitLimit?: number;
-}): VersionedTransaction[] {
-  const prefix = computeUnitLimit
-    ? [ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnitLimit })]
-    : [];
-  const compile = (batch: TransactionInstruction[]) =>
-    compileV0Transaction(
-      payer,
-      blockhash,
-      [...prefix, ...batch],
-      addressLookupTableAccounts,
-    );
+  ...params
+}: Parameters<typeof buildV0TransactionMessage>[0]) {
+  const build = (batch: Instruction[]) =>
+    buildV0TransactionMessage({ ...params, instructions: batch });
+  const fits = (batch: Instruction[]) => {
+    try {
+      return isTransactionMessageWithinSizeLimit(build(batch));
+    } catch {
+      // Kit throws when a transaction has more than 64 accounts.
+      return false;
+    }
+  };
 
-  const batches: TransactionInstruction[][] = [];
+  const batches: Instruction[][] = [];
   for (const instruction of instructions) {
     const current = batches[batches.length - 1];
-    if (current && compile([...current, instruction])) {
+    if (current && fits([...current, instruction])) {
       current.push(instruction);
     } else {
       batches.push([instruction]);
@@ -106,29 +123,38 @@ export function buildV0Transactions({
   }
 
   return batches.map((batch) => {
-    const transaction = compile(batch);
-    if (!transaction) {
+    if (!fits(batch)) {
       throw new Error("An instruction does not fit in a v0 transaction");
     }
-    return transaction;
+    return build(batch);
   });
 }
 
-// Signs with every keypair in `signers` that the transaction requires, skipping the rest.
-export function signV0Transaction(
-  transaction: VersionedTransaction,
-  signers: Keypair[],
-): void {
-  const { header, staticAccountKeys } = transaction.message;
-  const requiredSigners = staticAccountKeys.slice(
-    0,
-    header.numRequiredSignatures,
-  );
-  transaction.sign(
-    signers.filter((signer) =>
-      requiredSigners.some((key) => key.equals(signer.publicKey)),
+export function simulateTransaction(
+  rpc: Rpc<SimulateTransactionApi>,
+  transaction: Transaction,
+) {
+  return rpc
+    .simulateTransaction(getBase64EncodedWireTransaction(transaction), {
+      encoding: "base64",
+    })
+    .send();
+}
+
+export async function sendAndConfirmTransaction(
+  rpc: Rpc<GetEpochInfoApi & GetSignatureStatusesApi & SendTransactionApi>,
+  transaction: Transaction,
+) {
+  assertIsSendableTransaction(transaction);
+  assertIsTransactionWithBlockhashLifetime(transaction);
+  const sendAndConfirm = sendAndConfirmTransactionFactory({
+    rpc,
+    rpcSubscriptions: createSolanaRpcSubscriptions(
+      RPC_URL.replace(/^http/, "ws"),
     ),
-  );
+  });
+  await sendAndConfirm(transaction, { commitment: "confirmed" });
+  return getSignatureFromTransaction(transaction);
 }
 
 interface JitoBundleResult {
@@ -138,7 +164,7 @@ interface JitoBundleResult {
 }
 
 export async function sendJitoBundle(
-  transactions: VersionedTransaction[],
+  transactions: Transaction[],
   jitoPrivateKey: string,
 ) {
   const jitoBundleResult = await fetch(
@@ -155,7 +181,7 @@ export async function sendJitoBundle(
         method: "sendBundle",
         params: [
           transactions.map((signedTx) =>
-            Buffer.from(signedTx.serialize()).toString("base64"),
+            getBase64EncodedWireTransaction(signedTx),
           ),
           { encoding: "base64" },
         ],

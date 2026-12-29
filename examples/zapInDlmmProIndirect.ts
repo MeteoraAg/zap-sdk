@@ -1,20 +1,22 @@
 import {
+  address,
+  createSolanaRpc,
+  generateKeyPairSigner,
+  signTransactionMessageWithSigners,
+} from "@solana/kit";
+import {
   DlmmProClient,
   StrategyType,
   buildLiquidityShape,
+  NATIVE_MINT,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Connection } from "@solana/web3.js";
 import { Zap, estimateDlmmProIndirectSwap } from "../src";
 import Decimal from "decimal.js";
-import { NATIVE_MINT } from "@solana/spl-token";
-import BN from "bn.js";
 import {
   buildV0Transactions,
   createJitoTipIx,
   loadKeypairFromEnv,
   sendJitoBundle,
-  signV0Transaction,
 } from "./helpers";
 import { JUPITER_API_KEY, JUPITER_API_URL, RPC_URL } from "./constants";
 
@@ -23,15 +25,15 @@ const JITO_PRIVATE_KEY = process.env.JITO_PRIVATE_KEY!;
 const SWAP_SLIPPAGE_BPS = 1.5 * 100;
 
 (async () => {
-  const connection = new Connection(RPC_URL);
-  const user = loadKeypairFromEnv();
+  const rpc = createSolanaRpc(RPC_URL);
+  const user = await loadKeypairFromEnv();
   // a DLMM Pro pool with neither of its tokens being SOL
-  const dlmmProPool = new PublicKey(process.env.DLMM_PRO_POOL!);
+  const dlmmProPool = address(process.env.DLMM_PRO_POOL!);
   const inputTokenMint = NATIVE_MINT;
 
-  const amountUseToAddLiquidity = new BN(0.001 * LAMPORTS_PER_SOL);
+  const amountUseToAddLiquidity = BigInt(0.001 * 10 ** 9);
 
-  const zap = new Zap(connection, {
+  const zap = new Zap(rpc, {
     jupiterApiUrl: JUPITER_API_URL,
     jupiterApiKey: JUPITER_API_KEY,
   });
@@ -39,7 +41,7 @@ const SWAP_SLIPPAGE_BPS = 1.5 * 100;
   // The position ranges are absolute tick ids. Here, a Spot shape 20 tick spacings on each side
   // of the pool tick.
   const { tickCurrentId, tickSpacing } = await new DlmmProClient(
-    connection,
+    rpc,
   ).state.fetchPool(dlmmProPool);
   const alignedTickId = Math.floor(tickCurrentId / tickSpacing) * tickSpacing;
   const tickDelta = 20 * tickSpacing;
@@ -52,11 +54,11 @@ const SWAP_SLIPPAGE_BPS = 1.5 * 100;
   });
 
   const estimate = await estimateDlmmProIndirectSwap({
-    user: user.publicKey,
+    user: user.address,
     amountIn: amountUseToAddLiquidity,
     inputTokenMint: inputTokenMint,
     pool: dlmmProPool,
-    connection,
+    rpc,
     swapSlippageBps: SWAP_SLIPPAGE_BPS,
     ranges,
     jupiterQuoteOptions: { maxAccounts: 50 },
@@ -67,11 +69,11 @@ const SWAP_SLIPPAGE_BPS = 1.5 * 100;
   });
 
   const result = await zap.getZapInDlmmProIndirectParams({
-    user: user.publicKey,
+    user,
     indirectSwapEstimate: estimate.result,
     maxTickSlippage: 5 * tickSpacing,
     // the zap in fails when it adds less than 99% of the estimated liquidity
-    minMultiplier: estimate.result.multiplier.muln(99).divn(100),
+    minMultiplier: (estimate.result.multiplier * 99n) / 100n,
     // The two swaps rarely return the exact ratio the shape takes. What is left of one token goes
     // into a single-sided range from next to the price to the edge of the shape on its side.
     leftover: {
@@ -87,10 +89,10 @@ const SWAP_SLIPPAGE_BPS = 1.5 * 100;
   });
 
   // the NFT mint of the new position, it signs the zap-in transaction
-  const nftMint = Keypair.generate();
+  const nftMint = await generateKeyPairSigner();
   const zapInDlmmProTx = await zap.buildZapInDlmmProTransaction({
     ...result,
-    nftMint: nftMint.publicKey,
+    nftMint,
   });
 
   // return;
@@ -107,25 +109,26 @@ const SWAP_SLIPPAGE_BPS = 1.5 * 100;
     .toNumber();
 
   const jitoTipsIx = createJitoTipIx({
-    payer: user.publicKey,
+    payer: user,
     lamports: jitoTip.toString(),
   });
 
-  const { blockhash } = await connection.getLatestBlockhash();
-  const finalTx = buildV0Transactions({
-    payer: user.publicKey,
-    blockhash,
-    instructions: [...zapInDlmmProTx.instructions, jitoTipsIx],
-    addressLookupTableAccounts: zapInDlmmProTx.addressLookupTableAccounts,
-    computeUnitLimit: 1_400_000,
-  });
-  for (const tx of finalTx) {
-    signV0Transaction(tx, [user, nftMint]);
-
-    // const simulate = await connection.simulateTransaction(tx);
-    // console.log(simulate.value.logs);
-    // console.log(simulate.value.err);
-  }
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  const finalTx = await Promise.all(
+    buildV0Transactions({
+      payer: user,
+      latestBlockhash,
+      instructions: [...zapInDlmmProTx.instructions, jitoTipsIx],
+      addressesByLookupTableAddress:
+        zapInDlmmProTx.addressesByLookupTableAddress,
+      computeUnitLimit: 1_400_000,
+    }).map((message) => signTransactionMessageWithSigners(message)),
+  );
+  // for (const tx of finalTx) {
+  //   const simulate = await simulateTransaction(rpc, tx);
+  //   console.log(simulate.value.logs);
+  //   console.log(simulate.value.err);
+  // }
 
   // return;
 

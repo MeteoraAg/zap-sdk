@@ -1,8 +1,6 @@
+import type { Account, Address } from "@solana/kit";
 import {
-  DecodedPoolExtensions,
   DlmmProClient,
-  Pool,
-  QuoteExactInResponse,
   TokenProgramFlags,
   calculateTransferFeeExcludedAmount,
   deriveTickArrayBitmapExtension,
@@ -10,31 +8,31 @@ import {
   quoteExactIn,
   readClock,
   tickArraysForSwap,
+  type DecodedPoolExtensions,
+  type Pool,
+  type QuoteExactInResponse,
 } from "@meteora-ag/dlmm-pro-sdk";
-import { Mint, TOKEN_2022_PROGRAM_ID, getMint } from "@solana/spl-token";
-import { Connection, PublicKey } from "@solana/web3.js";
-import BN from "bn.js";
-import invariant from "invariant";
+import { fetchMint, type Mint } from "@solana-program/token-2022";
+import type { DlmmProPositionRangeParameters } from "../../generated";
 import {
-  DlmmProDirectSwapEstimate,
   DlmmProDirectSwapQuoteRoute,
-  DlmmProIndirectSwapEstimate,
-  DlmmProPositionRangeParameters,
-  DlmmProSwapQuoteResult,
   DlmmSwapType,
-  EstimateDlmmProDirectSwapParams,
-  EstimateDlmmProIndirectSwapParams,
+  type DlmmProDirectSwapEstimate,
+  type DlmmProIndirectSwapEstimate,
+  type DlmmProSwapQuoteResult,
+  type EstimateDlmmProDirectSwapParams,
+  type EstimateDlmmProIndirectSwapParams,
+  type ZapRpc,
 } from "../../types";
 import { getJupiterQuote } from "../jupiter";
 
-const Q128 = new BN(1).shln(128);
-const U128_MAX = Q128.subn(1);
+const Q128 = 1n << 128n;
+const U128_MAX = Q128 - 1n;
 
 type PoolPrice = Pick<Pool, "tickCurrentId" | "sqrtPrice">;
 
-function divCeil(numerator: BN, denominator: BN): BN {
-  const { div, mod } = numerator.divmod(denominator);
-  return mod.isZero() ? div : div.addn(1);
+function divCeil(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator - 1n) / denominator;
 }
 
 /**
@@ -44,18 +42,21 @@ function divCeil(numerator: BN, denominator: BN): BN {
 function getAmountsPerMultiplier(
   ranges: DlmmProPositionRangeParameters[],
   { tickCurrentId, sqrtPrice }: PoolPrice,
-): { amountX: BN; amountY: BN } {
-  const amountX = new BN(0);
-  const amountY = new BN(0);
+): { amountX: bigint; amountY: bigint } {
+  let amountX = 0n;
+  let amountY = 0n;
   // with liquidity = weight << 64:
   // Δx = (liquidity << 64) * (√P_upper - √P_lower) / (√P_upper * √P_lower)
   // Δy = liquidity * (√P_upper - √P_lower) >> 64
-  const addAmountX = (lower: BN, upper: BN, weight: number) =>
-    amountX.iadd(
-      divCeil(upper.sub(lower).muln(weight).shln(128), lower.mul(upper)),
+  const addAmountX = (lower: bigint, upper: bigint, weight: number) => {
+    amountX += divCeil(
+      ((upper - lower) * BigInt(weight)) << 128n,
+      lower * upper,
     );
-  const addAmountY = (lower: BN, upper: BN, weight: number) =>
-    amountY.iadd(upper.sub(lower).muln(weight));
+  };
+  const addAmountY = (lower: bigint, upper: bigint, weight: number) => {
+    amountY += (upper - lower) * BigInt(weight);
+  };
 
   for (const { tickLowerId, tickUpperId, weight } of ranges) {
     const lowerSqrtPrice = getSqrtPriceFromTickId(tickLowerId);
@@ -85,33 +86,40 @@ function getAmountsPerMultiplier(
 export function getDlmmProZapInMultiplier(args: {
   ranges: DlmmProPositionRangeParameters[];
   tickCurrentId: number;
-  sqrtPrice: BN;
-  amountX: BN;
-  amountY: BN;
-}): BN {
+  sqrtPrice: bigint;
+  amountX: bigint;
+  amountY: bigint;
+}): bigint {
   const { ranges, amountX, amountY } = args;
   const amountsPerMultiplier = getAmountsPerMultiplier(ranges, args);
-  const rangeCount = new BN(ranges.length);
+  const rangeCount = BigInt(ranges.length);
   const maxWeight = Math.max(1, ...ranges.map((range) => range.weight));
 
   // DLMM Pro computes `multiplier * weight` in u128
-  let multiplier = U128_MAX.divn(maxWeight);
+  let multiplier = U128_MAX / BigInt(maxWeight);
   for (const [amount, amountPerMultiplier] of [
     [amountX, amountsPerMultiplier.amountX],
     [amountY, amountsPerMultiplier.amountY],
   ]) {
-    if (amountPerMultiplier.isZero()) {
+    if (amountPerMultiplier === 0n) {
       continue;
     }
     // every range rounds its deposit up, by less than one unit each
-    const budget = BN.max(amount.sub(rangeCount), new BN(0));
-    multiplier = BN.min(multiplier, budget.shln(64).div(amountPerMultiplier));
+    const budget = amount > rangeCount ? amount - rangeCount : 0n;
+    const affordable = (budget << 64n) / amountPerMultiplier;
+    if (affordable < multiplier) {
+      multiplier = affordable;
+    }
   }
   return multiplier;
 }
 
-function getShare(amount: BN, shareValue: BN, otherValue: BN): BN {
-  return amount.mul(shareValue).div(shareValue.add(otherValue));
+function getShare(
+  amount: bigint,
+  shareValue: bigint,
+  otherValue: bigint,
+): bigint {
+  return (amount * shareValue) / (shareValue + otherValue);
 }
 
 /**
@@ -122,26 +130,26 @@ type PoolSnapshot = {
   poolState: Pool;
   extensions: DecodedPoolExtensions;
   /** `null` for an SPL Token mint, which has no transfer fee */
-  mintX: Mint | null;
-  mintY: Mint | null;
+  mintX: Account<Mint> | null;
+  mintY: Account<Mint> | null;
   clock: Awaited<ReturnType<typeof readClock>>;
 };
 
 async function fetchPoolSnapshot(
   client: DlmmProClient,
-  connection: Connection,
-  pool: PublicKey,
+  rpc: ZapRpc,
+  pool: Address,
 ): Promise<PoolSnapshot> {
   const { pool: poolState, extensions } =
     await client.state.fetchPoolWithExtensions(pool);
-  const getTransferFeeMint = (mint: PublicKey, tokenFlag: number) =>
+  const getTransferFeeMint = (mint: Address, tokenFlag: number) =>
     tokenFlag === TokenProgramFlags.TokenProgram2022
-      ? getMint(connection, mint, undefined, TOKEN_2022_PROGRAM_ID)
+      ? fetchMint(rpc, mint)
       : null;
   const [mintX, mintY, clock] = await Promise.all([
     getTransferFeeMint(poolState.tokenXMint, poolState.tokenXFlag),
     getTransferFeeMint(poolState.tokenYMint, poolState.tokenYFlag),
-    readClock(connection),
+    readClock(rpc),
   ]);
   return { poolState, extensions, mintX, mintY, clock };
 }
@@ -149,9 +157,9 @@ async function fetchPoolSnapshot(
 /** What reaches the pool of a deposit of `amount`, after the Token 2022 transfer fee */
 function getDepositAmount(
   { clock }: PoolSnapshot,
-  mint: Mint | null,
-  amount: BN,
-): BN {
+  mint: Account<Mint> | null,
+  amount: bigint,
+): bigint {
   return calculateTransferFeeExcludedAmount(mint, clock.epoch, amount).amount;
 }
 
@@ -159,9 +167,9 @@ function getExpectedMultiplier(
   snapshot: PoolSnapshot,
   ranges: DlmmProPositionRangeParameters[],
   poolPrice: PoolPrice,
-  amountX: BN,
-  amountY: BN,
-): BN {
+  amountX: bigint,
+  amountY: bigint,
+): bigint {
   return getDlmmProZapInMultiplier({
     ranges,
     ...poolPrice,
@@ -176,17 +184,17 @@ function getExpectedMultiplier(
  */
 async function getPoolSwapQuoter(
   client: DlmmProClient,
-  pool: PublicKey,
+  pool: Address,
   { poolState, extensions, mintX, mintY, clock }: PoolSnapshot,
   swapForY: boolean,
-  swapper: PublicKey,
-): Promise<(inputAmount: BN) => QuoteExactInResponse | null> {
-  const bitmapExtensionAddress = deriveTickArrayBitmapExtension(pool);
+  swapper: Address,
+): Promise<(inputAmount: bigint) => QuoteExactInResponse | null> {
+  const bitmapExtensionAddress = await deriveTickArrayBitmapExtension(pool);
   const bitmapExtension =
     poolState.isBitmapExtensionInitialized === 1
       ? await client.state.fetchTickArrayBitmapExtension(bitmapExtensionAddress)
       : null;
-  const selection = tickArraysForSwap({
+  const selection = await tickArraysForSwap({
     pool,
     poolState,
     extensionState: bitmapExtension,
@@ -221,7 +229,7 @@ async function getPoolSwapQuoter(
         outputMint: swapForY ? mintY : mintX,
       });
       // the swap reverts when the pool cannot take the whole input
-      if (!quote.amountLeft.isZero()) {
+      if (quote.amountLeft !== 0n) {
         return null;
       }
       return {
@@ -252,7 +260,7 @@ async function getPoolSwapQuoter(
  * @param params.amountIn - The amount of input token
  * @param params.inputTokenMint - The mint of the input token
  * @param params.pool - The DLMM Pro pool address
- * @param params.connection - A connection to a fullnode JSON RPC endpoint
+ * @param params.rpc - The RPC
  * @param params.swapSlippageBps - Slippage tolerance in basis points
  * @param params.ranges - The position ranges in absolute tick ids, with their weights
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
@@ -266,23 +274,22 @@ export async function estimateDlmmProDirectSwap({
   amountIn,
   inputTokenMint,
   pool,
-  connection,
+  rpc,
   swapSlippageBps,
   ranges,
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmProDirectSwapParams): Promise<DlmmProDirectSwapEstimate> {
-  const client = new DlmmProClient(connection);
-  const snapshot = await fetchPoolSnapshot(client, connection, pool);
+  const client = new DlmmProClient(rpc);
+  const snapshot = await fetchPoolSnapshot(client, rpc, pool);
   const { poolState } = snapshot;
   const { tokenXMint, tokenYMint } = poolState;
 
-  invariant(
-    inputTokenMint.equals(tokenXMint) || inputTokenMint.equals(tokenYMint),
-    "Input token must be tokenX or tokenY for direct route",
-  );
+  if (inputTokenMint !== tokenXMint && inputTokenMint !== tokenYMint) {
+    throw new Error("Input token must be tokenX or tokenY for direct route");
+  }
 
-  const isInputTokenX = inputTokenMint.equals(tokenXMint);
+  const isInputTokenX = inputTokenMint === tokenXMint;
   const [inputMint, outputMint] = isInputTokenX
     ? [snapshot.mintX, snapshot.mintY]
     : [snapshot.mintY, snapshot.mintX];
@@ -296,11 +303,11 @@ export async function estimateDlmmProDirectSwap({
   const toEstimate = (
     quote: DlmmProSwapQuoteResult | null,
   ): DlmmProDirectSwapEstimate => {
-    const swapAmount = quote?.inAmount ?? new BN(0);
-    const expectedOutput = quote?.outAmount ?? new BN(0);
+    const swapAmount = quote?.inAmount ?? 0n;
+    const expectedOutput = quote?.outAmount ?? 0n;
     const [postSwapX, postSwapY] = isInputTokenX
-      ? [amountIn.sub(swapAmount), expectedOutput]
-      : [expectedOutput, amountIn.sub(swapAmount)];
+      ? [amountIn - swapAmount, expectedOutput]
+      : [expectedOutput, amountIn - swapAmount];
 
     let swapType = DlmmSwapType.NoSwap;
     let poolPrice: PoolPrice = poolState;
@@ -335,21 +342,21 @@ export async function estimateDlmmProDirectSwap({
 
   // (amountIn - swapAmount) / (swapAmount * rateOut / rateIn) = needIn / needOut
   const [needIn, needOut] = getNeeds(poolState);
-  const getSwapAmount = (rateIn: BN, rateOut: BN) =>
-    getShare(amountIn, needOut.mul(rateIn), needIn.mul(rateOut));
+  const getSwapAmount = (rateIn: bigint, rateOut: bigint) =>
+    getShare(amountIn, needOut * rateIn, needIn * rateOut);
 
   // price of tokenX in tokenY = sqrtPrice^2 / 2^128
-  const sqrtPriceSquared = poolState.sqrtPrice.sqr();
+  const sqrtPriceSquared = poolState.sqrtPrice ** 2n;
   const initialSwapAmount = isInputTokenX
     ? getSwapAmount(Q128, sqrtPriceSquared)
     : getSwapAmount(sqrtPriceSquared, Q128);
-  if (initialSwapAmount.isZero()) {
+  if (initialSwapAmount === 0n) {
     return toEstimate(null);
   }
 
   // Jupiter quote with jupiterQuoteOptions.
   // Not equivalent to Jupiter UI. Caller must validate outAmount.
-  const getJupiterSwapQuote = (amount: BN) =>
+  const getJupiterSwapQuote = (amount: bigint) =>
     getJupiterQuote(
       {
         inputMint: inputTokenMint,
@@ -384,25 +391,21 @@ export async function estimateDlmmProDirectSwap({
   if (
     initialJupiterQuote &&
     (!initialPoolQuote ||
-      new BN(initialJupiterQuote.outAmount).gt(
-        initialPoolQuote.quote.transferFeeExcludedOutAmount,
-      ))
+      BigInt(initialJupiterQuote.outAmount) >
+        initialPoolQuote.quote.transferFeeExcludedOutAmount)
   ) {
     const refinedSwapAmount = getSwapAmount(
-      new BN(initialJupiterQuote.inAmount),
-      new BN(initialJupiterQuote.outAmount),
+      BigInt(initialJupiterQuote.inAmount),
+      BigInt(initialJupiterQuote.outAmount),
     );
     let jupiterQuote = initialJupiterQuote;
-    if (
-      !refinedSwapAmount.isZero() &&
-      !refinedSwapAmount.eq(initialSwapAmount)
-    ) {
+    if (refinedSwapAmount !== 0n && refinedSwapAmount !== initialSwapAmount) {
       jupiterQuote =
         (await getJupiterSwapQuote(refinedSwapAmount)) ?? initialJupiterQuote;
     }
     return toEstimate({
-      inAmount: new BN(jupiterQuote.inAmount),
-      outAmount: new BN(jupiterQuote.outAmount),
+      inAmount: BigInt(jupiterQuote.inAmount),
+      outAmount: BigInt(jupiterQuote.outAmount),
       route: DlmmProDirectSwapQuoteRoute.Jupiter,
       originalQuote: jupiterQuote,
     });
@@ -411,7 +414,7 @@ export async function estimateDlmmProDirectSwap({
   // Swapping more leaves less of the input token while the ranges take more of it at the price
   // the swap moves to, so the largest swap that leaves enough input for what it returns uses up
   // both tokens.
-  const isInputEnough = (swapAmount: BN): boolean => {
+  const isInputEnough = (swapAmount: bigint): boolean => {
     const poolQuote = quotePoolSwap(swapAmount);
     if (!poolQuote) {
       return false;
@@ -422,20 +425,16 @@ export async function estimateDlmmProDirectSwap({
       tickCurrentId: nextTickId,
       sqrtPrice: nextSqrtPrice,
     });
-    return getDepositAmount(snapshot, inputMint, amountIn.sub(swapAmount))
-      .mul(needOut)
-      .gte(
-        getDepositAmount(
-          snapshot,
-          outputMint,
-          transferFeeExcludedOutAmount,
-        ).mul(needIn),
-      );
+    return (
+      getDepositAmount(snapshot, inputMint, amountIn - swapAmount) * needOut >=
+      getDepositAmount(snapshot, outputMint, transferFeeExcludedOutAmount) *
+        needIn
+    );
   };
-  let swapAmount = new BN(0);
-  let tooLargeSwapAmount = amountIn.addn(1);
-  while (tooLargeSwapAmount.sub(swapAmount).gtn(1)) {
-    const middle = swapAmount.add(tooLargeSwapAmount).shrn(1);
+  let swapAmount = 0n;
+  let tooLargeSwapAmount = amountIn + 1n;
+  while (tooLargeSwapAmount - swapAmount > 1n) {
+    const middle = (swapAmount + tooLargeSwapAmount) / 2n;
     if (isInputEnough(middle)) {
       swapAmount = middle;
     } else {
@@ -443,7 +442,7 @@ export async function estimateDlmmProDirectSwap({
     }
   }
 
-  const poolQuote = swapAmount.isZero() ? null : quotePoolSwap(swapAmount);
+  const poolQuote = swapAmount === 0n ? null : quotePoolSwap(swapAmount);
   return toEstimate(
     poolQuote && {
       inAmount: swapAmount,
@@ -466,7 +465,7 @@ export async function estimateDlmmProDirectSwap({
  * @param params.amountIn - The amount of input token
  * @param params.inputTokenMint - The mint of the input token
  * @param params.pool - The DLMM Pro pool address
- * @param params.connection - A connection to a fullnode JSON RPC endpoint
+ * @param params.rpc - The RPC
  * @param params.swapSlippageBps - Slippage tolerance in basis points
  * @param params.ranges - The position ranges in absolute tick ids, with their weights
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
@@ -480,27 +479,24 @@ export async function estimateDlmmProIndirectSwap({
   amountIn,
   inputTokenMint,
   pool,
-  connection,
+  rpc,
   swapSlippageBps,
   ranges,
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmProIndirectSwapParams): Promise<DlmmProIndirectSwapEstimate> {
-  const snapshot = await fetchPoolSnapshot(
-    new DlmmProClient(connection),
-    connection,
-    pool,
-  );
+  const snapshot = await fetchPoolSnapshot(new DlmmProClient(rpc), rpc, pool);
   const { poolState } = snapshot;
   const { tokenXMint, tokenYMint } = poolState;
 
-  invariant(
-    !inputTokenMint.equals(tokenXMint) && !inputTokenMint.equals(tokenYMint),
-    "Input token must not be tokenX or tokenY for indirect route",
-  );
+  if (inputTokenMint === tokenXMint || inputTokenMint === tokenYMint) {
+    throw new Error(
+      "Input token must not be tokenX or tokenY for indirect route",
+    );
+  }
 
-  const getQuote = async (outputMint: PublicKey, amount: BN) =>
-    amount.isZero()
+  const getQuote = async (outputMint: Address, amount: bigint) =>
+    amount === 0n
       ? null
       : getJupiterQuote(
           {
@@ -516,15 +512,15 @@ export async function estimateDlmmProIndirectSwap({
           config,
         );
 
-  const getQuotes = async (swapAmountToX: BN) => {
-    const swapAmountToY = amountIn.sub(swapAmountToX);
+  const getQuotes = async (swapAmountToX: bigint) => {
+    const swapAmountToY = amountIn - swapAmountToX;
     const [swapToX, swapToY] = await Promise.all([
       getQuote(tokenXMint, swapAmountToX),
       getQuote(tokenYMint, swapAmountToY),
     ]);
     const isQuoted =
-      (swapToX !== null || swapAmountToX.isZero()) &&
-      (swapToY !== null || swapAmountToY.isZero());
+      (swapToX !== null || swapAmountToX === 0n) &&
+      (swapToY !== null || swapAmountToY === 0n);
     return isQuoted ? { swapToX, swapToY, swapAmountToX, swapAmountToY } : null;
   };
 
@@ -532,11 +528,11 @@ export async function estimateDlmmProIndirectSwap({
     ranges,
     poolState,
   );
-  let initialSwapAmountToX = amountIn.divn(2);
-  if (needY.isZero()) {
+  let initialSwapAmountToX = amountIn / 2n;
+  if (needY === 0n) {
     initialSwapAmountToX = amountIn;
-  } else if (needX.isZero()) {
-    initialSwapAmountToX = new BN(0);
+  } else if (needX === 0n) {
+    initialSwapAmountToX = 0n;
   }
 
   const initialQuotes = await getQuotes(initialSwapAmountToX);
@@ -549,18 +545,18 @@ export async function estimateDlmmProIndirectSwap({
     // outX / outY = needX / needY, with each output at the rate of its initial quote
     const refinedSwapAmountToX = getShare(
       amountIn,
-      needX
-        .mul(new BN(initialQuotes.swapToY.outAmount))
-        .mul(initialQuotes.swapAmountToX),
-      needY
-        .mul(new BN(initialQuotes.swapToX.outAmount))
-        .mul(initialQuotes.swapAmountToY),
+      needX *
+        BigInt(initialQuotes.swapToY.outAmount) *
+        initialQuotes.swapAmountToX,
+      needY *
+        BigInt(initialQuotes.swapToX.outAmount) *
+        initialQuotes.swapAmountToY,
     );
     quotes = (await getQuotes(refinedSwapAmountToX)) ?? initialQuotes;
   }
 
-  const postSwapX = new BN(quotes.swapToX?.outAmount ?? 0);
-  const postSwapY = new BN(quotes.swapToY?.outAmount ?? 0);
+  const postSwapX = BigInt(quotes.swapToX?.outAmount ?? 0);
+  const postSwapY = BigInt(quotes.swapToY?.outAmount ?? 0);
 
   return {
     result: {

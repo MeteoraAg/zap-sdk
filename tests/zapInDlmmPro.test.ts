@@ -1,21 +1,20 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import {
   StrategyType,
   buildLiquidityShape,
   findNftAccount,
 } from "@meteora-ag/dlmm-pro-sdk";
-import BN from "bn.js";
-import { expect } from "chai";
 
+import { type Address, type KeyPairSigner } from "@solana/kit";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
   startSvm,
   generateKpAndFund,
   sendInstructions,
   sendV0Instructions,
-  createLiteSvmConnection,
+  createSvmRpc,
   createToken,
   mintToken,
   getTokenBalance,
@@ -29,14 +28,17 @@ import {
   mockJupiterFetch,
   DLMM_PRO_TICK_SPACING,
   SQRT_PRICE_50A_50B,
+  getAssociatedTokenAddress,
 } from "./helpers";
 import {
   DlmmProDirectSwapQuoteRoute,
-  DlmmProLeftoverParameters,
-  DlmmProPositionRangeParameters,
   DlmmSwapType,
   ZapInstructionsResponse,
 } from "../src/types";
+import type {
+  DlmmProLeftoverParameters,
+  DlmmProPositionRangeParameters,
+} from "../src";
 
 type TokenSide = "X" | "Y";
 
@@ -63,15 +65,15 @@ const LEFTOVER: DlmmProLeftoverParameters = {
 
 describe("Zap in DLMM Pro", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenXMint: PublicKey;
-  let tokenYMint: PublicKey;
-  let tokenCMint: PublicKey;
-  let pool: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
+  let tokenYMint: Address;
+  let tokenCMint: Address;
+  let pool: Address;
   let restoreJupiterFetch: (() => void) | null = null;
 
-  const zapInAmount = new BN("1000000000");
+  const zapInAmount = 1000000000n;
 
   afterEach(() => {
     if (restoreJupiterFetch) {
@@ -83,21 +85,21 @@ describe("Zap in DLMM Pro", () => {
   beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenXMint = createToken(svm, admin, admin.publicKey, null);
-    tokenYMint = createToken(svm, admin, admin.publicKey, null);
-    tokenCMint = createToken(svm, admin, admin.publicKey, null);
+    tokenXMint = await createToken(svm, admin, admin.address, null);
+    tokenYMint = await createToken(svm, admin, admin.address, null);
+    tokenCMint = await createToken(svm, admin, admin.address, null);
     for (const mint of [tokenXMint, tokenYMint, tokenCMint]) {
-      mintToken(svm, admin, mint, admin, admin.publicKey);
-      mintToken(svm, admin, mint, admin, user.publicKey);
+      await mintToken(svm, admin, mint, admin, admin.address);
+      await mintToken(svm, admin, mint, admin, user.address);
     }
 
     pool = await createSeededDlmmProPool(svm, admin, tokenXMint, tokenYMint);
   });
 
-  function mintOf(side: TokenSide): PublicKey {
+  function mintOf(side: TokenSide): Address {
     return side === "X" ? tokenXMint : tokenYMint;
   }
 
@@ -105,21 +107,21 @@ describe("Zap in DLMM Pro", () => {
     return side === "X" ? "Y" : "X";
   }
 
-  function userBalance(mint: PublicKey): BN {
+  async function userBalance(mint: Address): Promise<bigint> {
     return getTokenBalance(
       svm,
-      getAssociatedTokenAddressSync(mint, user.publicKey),
+      await getAssociatedTokenAddress(mint, user.address),
     );
   }
 
   // One DAMM V2 pool per output token stands in for the Jupiter route to it. `quoteMultiplier`
   // scales the quote against what the pool pays.
   async function mockJupiterRoutes(
-    inputTokenMint: PublicKey,
-    outputTokenMints: PublicKey[],
+    inputTokenMint: Address,
+    outputTokenMints: Address[],
     quoteMultiplier = 1,
   ) {
-    const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+    const cpAmm = new CpAmm(createSvmRpc(svm));
     const routes = [];
     for (const outputMint of outputTokenMints) {
       const swapPool = await createDammV2Pool({
@@ -132,24 +134,22 @@ describe("Zap in DLMM Pro", () => {
       routes.push({
         outputMint,
         swapPool,
-        outAmount: (inAmount: BN) =>
-          cpAmm
-            .getQuote({
-              inAmount,
-              inputTokenMint,
-              slippage: 0.5,
-              poolState: getDammV2Pool(svm, swapPool) as any,
-              currentTime: Number(svm.getClock().unixTimestamp),
-              currentSlot: Number(svm.getClock().slot),
-              tokenADecimal: 9,
-              tokenBDecimal: 9,
-            })
-            .swapOutAmount.muln(quoteMultiplier),
+        outAmount: (inAmount: bigint) =>
+          cpAmm.getQuote({
+            inAmount,
+            inputTokenMint,
+            slippage: 50,
+            poolState: getDammV2Pool(svm, swapPool),
+            currentTime: svm.getClock().unixTimestamp,
+            currentSlot: svm.getClock().slot,
+            tokenADecimal: 9,
+            tokenBDecimal: 9,
+          }).swapOutAmount * BigInt(quoteMultiplier),
       });
     }
     restoreJupiterFetch = mockJupiterFetch(
       svm,
-      user.publicKey,
+      user.address,
       inputTokenMint,
       routes,
     ).restore;
@@ -159,13 +159,13 @@ describe("Zap in DLMM Pro", () => {
   function mockJupiterLosing(inputSide: TokenSide) {
     restoreJupiterFetch = mockJupiterFetch(
       svm,
-      user.publicKey,
+      user.address,
       mintOf(inputSide),
       [
         {
           outputMint: mintOf(otherSide(inputSide)),
-          swapPool: PublicKey.default,
-          outAmount: new BN(1),
+          swapPool: SYSTEM_PROGRAM_ADDRESS,
+          outAmount: 1n,
         },
       ],
     ).restore;
@@ -173,19 +173,18 @@ describe("Zap in DLMM Pro", () => {
 
   // Send the zap-in instructions packed into as few v0 transactions as fit, each with the maximum
   // compute limit. `legacy` sends legacy transactions instead, without the lookup tables.
-  function sendZapIn(
-    result: { nftMint: Keypair } & ZapInstructionsResponse,
+  async function sendZapIn(
+    result: { nftMint: KeyPairSigner } & ZapInstructionsResponse,
     { legacy = false }: { legacy?: boolean } = {},
   ) {
-    const signers = [user, result.nftMint];
     if (legacy) {
-      sendInstructions(svm, result.instructions, signers, 1_400_000);
+      await sendInstructions(svm, result.instructions, user, 1_400_000);
     } else {
-      sendV0Instructions(
+      await sendV0Instructions(
         svm,
         result.instructions,
-        result.addressLookupTableAccounts,
-        signers,
+        result.addressesByLookupTableAddress,
+        user,
         1_400_000,
       );
     }
@@ -194,21 +193,22 @@ describe("Zap in DLMM Pro", () => {
   // The position is the user's, and its first ranges are `ranges`, each with liquidity in
   // proportion to its weight. Returns the multiplier and any range opened after them.
   async function expectPosition(
-    nftMint: PublicKey,
+    nftMint: Address,
     ranges: DlmmProPositionRangeParameters[],
   ) {
     expect(
-      getTokenBalance(svm, findNftAccount(nftMint, user.publicKey)).toNumber(),
-    ).to.equal(1);
+      getTokenBalance(svm, await findNftAccount(nftMint, user.address)),
+    ).toBe(1n);
 
     const positions = await getDlmmProPositionRanges(svm, nftMint);
-    const multiplier = positions[0].unlockedLiquidity.divn(ranges[0].weight);
-    expect(multiplier.gtn(0)).to.be.true;
+    const multiplier =
+      positions[0].unlockedLiquidity / BigInt(ranges[0].weight);
+    expect(multiplier > 0n).toBe(true);
     ranges.forEach((range, i) => {
-      expect(positions[i].tickLowerId).to.equal(range.tickLowerId);
-      expect(positions[i].tickUpperId).to.equal(range.tickUpperId);
-      expect(positions[i].unlockedLiquidity.toString()).to.equal(
-        multiplier.muln(range.weight).toString(),
+      expect(positions[i].tickLowerId).toBe(range.tickLowerId);
+      expect(positions[i].tickUpperId).toBe(range.tickUpperId);
+      expect(positions[i].unlockedLiquidity.toString()).toBe(
+        (multiplier * BigInt(range.weight)).toString(),
       );
     });
     return { multiplier, leftoverRanges: positions.slice(ranges.length) };
@@ -221,18 +221,18 @@ describe("Zap in DLMM Pro", () => {
       {
         legacy = false,
         amountIn = zapInAmount,
-      }: { legacy?: boolean; amountIn?: BN } = {},
+      }: { legacy?: boolean; amountIn?: bigint } = {},
     ) {
       mockJupiterLosing(inputSide);
       const inputMint = mintOf(inputSide);
       const outputMint = mintOf(otherSide(inputSide));
-      const preInput = userBalance(inputMint);
-      const preOutput = userBalance(outputMint);
+      const preInput = await userBalance(inputMint);
+      const preOutput = await userBalance(outputMint);
 
       // The swap is the only one on the pool, so the zap in reaches exactly the estimate.
       const result = await zapInDlmmProDirect(
         svm,
-        user.publicKey,
+        user,
         inputMint,
         pool,
         amountIn,
@@ -241,28 +241,27 @@ describe("Zap in DLMM Pro", () => {
       );
       const estimate = result.estimate.result;
 
-      expect(estimate.quote?.route).to.equal(
-        DlmmProDirectSwapQuoteRoute.DlmmPro,
-      );
+      expect(estimate.quote?.route).toBe(DlmmProDirectSwapQuoteRoute.DlmmPro);
 
-      sendZapIn(result, { legacy });
+      await sendZapIn(result, { legacy });
 
       const { multiplier, leftoverRanges } = await expectPosition(
-        result.nftMint.publicKey,
+        result.nftMint.address,
         TWO_SIDED_RANGES,
       );
-      expect(multiplier.toString()).to.equal(estimate.multiplier.toString());
-      expect(leftoverRanges).to.be.empty;
-      expect((await getDlmmProPool(svm, pool)).tickCurrentId).to.equal(
+      expect(multiplier.toString()).toBe(estimate.multiplier.toString());
+      expect(leftoverRanges).toHaveLength(0);
+      expect((await getDlmmProPool(svm, pool)).tickCurrentId).toBe(
         estimate.currentTickId,
       );
 
       // The swap is sized so that neither token is left over, up to 0.01% of the input.
-      const tolerance = amountIn.divn(10_000);
-      const unusedInput = amountIn.sub(preInput.sub(userBalance(inputMint)));
-      const unusedOutput = userBalance(outputMint).sub(preOutput);
-      expect(unusedInput.gten(0) && unusedInput.lt(tolerance)).to.be.true;
-      expect(unusedOutput.gten(0) && unusedOutput.lt(tolerance)).to.be.true;
+      const tolerance = amountIn / 10_000n;
+      const unusedInput =
+        amountIn - (preInput - (await userBalance(inputMint)));
+      const unusedOutput = (await userBalance(outputMint)) - preOutput;
+      expect(unusedInput >= 0n && unusedInput < tolerance).toBe(true);
+      expect(unusedOutput >= 0n && unusedOutput < tolerance).toBe(true);
 
       return estimate;
     }
@@ -277,11 +276,12 @@ describe("Zap in DLMM Pro", () => {
     // then take none of the swap output. The swap is sized at the price it moves the pool to.
     it("zap in direct - tokenX into a two-sided position, with a swap that moves the pool price", async () => {
       const estimate = await expectTwoSidedZapIn("X", {
-        amountIn: new BN("50000000000000"),
+        amountIn: 50000000000000n,
       });
 
       const { tickLowerId } = TWO_SIDED_RANGES[0];
-      expect(estimate.currentTickId).to.be.within(tickLowerId, -2);
+      expect(estimate.currentTickId).toBeGreaterThanOrEqual(tickLowerId);
+      expect(estimate.currentTickId).toBeLessThanOrEqual(-2);
     });
 
     // The instructions must also work for a client that sends legacy transactions without lookup tables.
@@ -291,37 +291,37 @@ describe("Zap in DLMM Pro", () => {
 
     it("zap in direct - tokenX into a single-sided tokenX position", async () => {
       mockJupiterLosing("X");
-      const preX = userBalance(tokenXMint);
-      const preY = userBalance(tokenYMint);
+      const preX = await userBalance(tokenXMint);
+      const preY = await userBalance(tokenYMint);
 
       const result = await zapInDlmmProDirect(
         svm,
-        user.publicKey,
+        user,
         tokenXMint,
         pool,
         zapInAmount,
         TOKEN_X_RANGES,
       );
 
-      expect(result.estimate.result.swapType).to.equal(DlmmSwapType.NoSwap);
+      expect(result.estimate.result.swapType).toBe(DlmmSwapType.NoSwap);
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
-      await expectPosition(result.nftMint.publicKey, TOKEN_X_RANGES);
-      expect(userBalance(tokenYMint).eq(preY)).to.be.true;
-      const spent = preX.sub(userBalance(tokenXMint));
-      expect(spent.lte(zapInAmount)).to.be.true;
-      expect(spent.gt(zapInAmount.subn(10))).to.be.true;
+      await expectPosition(result.nftMint.address, TOKEN_X_RANGES);
+      expect((await userBalance(tokenYMint)) === preY).toBe(true);
+      const spent = preX - (await userBalance(tokenXMint));
+      expect(spent <= zapInAmount).toBe(true);
+      expect(spent > zapInAmount - 10n).toBe(true);
     });
 
     it("zap in direct - tokenY into a single-sided tokenX position (cross-side via the pool)", async () => {
       mockJupiterLosing("Y");
-      const preX = userBalance(tokenXMint);
-      const preY = userBalance(tokenYMint);
+      const preX = await userBalance(tokenXMint);
+      const preY = await userBalance(tokenYMint);
 
       const result = await zapInDlmmProDirect(
         svm,
-        user.publicKey,
+        user,
         tokenYMint,
         pool,
         zapInAmount,
@@ -329,15 +329,15 @@ describe("Zap in DLMM Pro", () => {
         { getMinMultiplier: (multiplier) => multiplier },
       );
 
-      expect(result.estimate.result.swapAmount.eq(zapInAmount)).to.be.true;
+      expect(result.estimate.result.swapAmount === zapInAmount).toBe(true);
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
       // The whole input is swapped exact-in and none of it is deposited directly.
-      await expectPosition(result.nftMint.publicKey, TOKEN_X_RANGES);
-      expect(preY.sub(userBalance(tokenYMint)).eq(zapInAmount)).to.be.true;
-      const unusedX = userBalance(tokenXMint).sub(preX);
-      expect(unusedX.gten(0) && unusedX.ltn(10)).to.be.true;
+      await expectPosition(result.nftMint.address, TOKEN_X_RANGES);
+      expect(preY - (await userBalance(tokenYMint)) === zapInAmount).toBe(true);
+      const unusedX = (await userBalance(tokenXMint)) - preX;
+      expect(unusedX >= 0n && unusedX < 10n).toBe(true);
     });
 
     // Jupiter quotes twice what its route pays, so it wins over the pool and the swap is sized too
@@ -345,11 +345,11 @@ describe("Zap in DLMM Pro", () => {
     describe("via Jupiter", () => {
       async function zapInTokenX(leftover?: DlmmProLeftoverParameters) {
         await mockJupiterRoutes(tokenXMint, [tokenYMint], 2);
-        const preX = userBalance(tokenXMint);
+        const preX = await userBalance(tokenXMint);
 
         const result = await zapInDlmmProDirect(
           svm,
-          user.publicKey,
+          user,
           tokenXMint,
           pool,
           zapInAmount,
@@ -357,44 +357,42 @@ describe("Zap in DLMM Pro", () => {
           { leftover },
         );
 
-        expect(result.estimate.result.quote?.route).to.equal(
+        expect(result.estimate.result.quote?.route).toBe(
           DlmmProDirectSwapQuoteRoute.Jupiter,
         );
 
-        sendZapIn(result);
+        await sendZapIn(result);
 
         const { multiplier, leftoverRanges } = await expectPosition(
-          result.nftMint.publicKey,
+          result.nftMint.address,
           TWO_SIDED_RANGES,
         );
-        expect(multiplier.lt(result.estimate.result.multiplier)).to.be.true;
+        expect(multiplier < result.estimate.result.multiplier).toBe(true);
 
         return {
           leftoverRanges,
-          unusedX: zapInAmount.sub(preX.sub(userBalance(tokenXMint))),
+          unusedX: zapInAmount - (preX - (await userBalance(tokenXMint))),
         };
       }
 
       it("zap in direct - the leftover stays with the user", async () => {
         const { leftoverRanges, unusedX } = await zapInTokenX();
 
-        expect(leftoverRanges).to.be.empty;
-        expect(unusedX.gt(zapInAmount.divn(4))).to.be.true;
+        expect(leftoverRanges).toHaveLength(0);
+        expect(unusedX > zapInAmount / 4n).toBe(true);
       });
 
       it("zap in direct - the leftover goes into its single-sided range", async () => {
         const { leftoverRanges, unusedX } = await zapInTokenX(LEFTOVER);
 
         // Only the token X range is opened, 150 ticks from the first tick above the pool tick.
-        expect(leftoverRanges).to.have.lengthOf(1);
-        expect(leftoverRanges[0].tickLowerId).to.equal(151);
-        expect(leftoverRanges[0].tickUpperId).to.equal(
-          LEFTOVER.rangeX.outerTickId,
-        );
-        expect(leftoverRanges[0].unlockedLiquidity.gtn(0)).to.be.true;
+        expect(leftoverRanges).toHaveLength(1);
+        expect(leftoverRanges[0].tickLowerId).toBe(151);
+        expect(leftoverRanges[0].tickUpperId).toBe(LEFTOVER.rangeX.outerTickId);
+        expect(leftoverRanges[0].unlockedLiquidity > 0n).toBe(true);
 
         // All of the input is swapped or deposited, up to rounding.
-        expect(unusedX.gten(0) && unusedX.ltn(100)).to.be.true;
+        expect(unusedX >= 0n && unusedX < 100n).toBe(true);
       });
     });
   });
@@ -402,57 +400,57 @@ describe("Zap in DLMM Pro", () => {
   describe("indirect", () => {
     it("zap in indirect - tokenC into a two-sided position (proportional split)", async () => {
       await mockJupiterRoutes(tokenCMint, [tokenXMint, tokenYMint]);
-      const preX = userBalance(tokenXMint);
-      const preY = userBalance(tokenYMint);
-      const preC = userBalance(tokenCMint);
+      const preX = await userBalance(tokenXMint);
+      const preY = await userBalance(tokenYMint);
+      const preC = await userBalance(tokenCMint);
 
       const result = await zapInDlmmProIndirect(
         svm,
-        user.publicKey,
+        user,
         tokenCMint,
         pool,
         zapInAmount,
         TWO_SIDED_RANGES,
-        { getMinMultiplier: (multiplier) => multiplier.muln(99).divn(100) },
+        { getMinMultiplier: (multiplier) => (multiplier * 99n) / 100n },
       );
 
       const { swapAmountToX, swapAmountToY, postSwapX, postSwapY } =
         result.estimate.result;
-      expect(swapAmountToX.gtn(0) && swapAmountToY.gtn(0)).to.be.true;
-      expect(swapAmountToX.add(swapAmountToY).eq(zapInAmount)).to.be.true;
+      expect(swapAmountToX > 0n && swapAmountToY > 0n).toBe(true);
+      expect(swapAmountToX + swapAmountToY === zapInAmount).toBe(true);
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
-      await expectPosition(result.nftMint.publicKey, TWO_SIDED_RANGES);
-      expect(preC.sub(userBalance(tokenCMint)).eq(zapInAmount)).to.be.true;
+      await expectPosition(result.nftMint.address, TWO_SIDED_RANGES);
+      expect(preC - (await userBalance(tokenCMint)) === zapInAmount).toBe(true);
 
       // The split leaves neither output over, up to 0.01% of it.
-      const unusedX = userBalance(tokenXMint).sub(preX);
-      const unusedY = userBalance(tokenYMint).sub(preY);
-      expect(unusedX.gten(0) && unusedX.lt(postSwapX.divn(10_000))).to.be.true;
-      expect(unusedY.gten(0) && unusedY.lt(postSwapY.divn(10_000))).to.be.true;
+      const unusedX = (await userBalance(tokenXMint)) - preX;
+      const unusedY = (await userBalance(tokenYMint)) - preY;
+      expect(unusedX >= 0n && unusedX < postSwapX / 10_000n).toBe(true);
+      expect(unusedY >= 0n && unusedY < postSwapY / 10_000n).toBe(true);
     });
 
     it("zap in indirect - tokenC into a single-sided tokenX position", async () => {
       await mockJupiterRoutes(tokenCMint, [tokenXMint]);
-      const preY = userBalance(tokenYMint);
+      const preY = await userBalance(tokenYMint);
 
       const result = await zapInDlmmProIndirect(
         svm,
-        user.publicKey,
+        user,
         tokenCMint,
         pool,
         zapInAmount,
         TOKEN_X_RANGES,
       );
 
-      expect(result.estimate.result.swapAmountToX.eq(zapInAmount)).to.be.true;
-      expect(result.estimate.result.swapToY).to.be.null;
+      expect(result.estimate.result.swapAmountToX === zapInAmount).toBe(true);
+      expect(result.estimate.result.swapToY).toBeNull();
 
-      sendZapIn(result);
+      await sendZapIn(result);
 
-      await expectPosition(result.nftMint.publicKey, TOKEN_X_RANGES);
-      expect(userBalance(tokenYMint).eq(preY)).to.be.true;
+      await expectPosition(result.nftMint.address, TOKEN_X_RANGES);
+      expect((await userBalance(tokenYMint)) === preY).toBe(true);
     });
   });
 });

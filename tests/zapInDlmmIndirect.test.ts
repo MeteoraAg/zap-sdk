@@ -1,21 +1,18 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
-import BN from "bn.js";
-import { expect } from "chai";
 
+import { type Address, type KeyPairSigner } from "@solana/kit";
 import {
   startSvm,
   generateKpAndFund,
   sendV0Instructions,
-  createLiteSvmConnection,
+  createSvmRpc,
   createToken,
   mintToken,
   getTokenBalance,
   getTokenProgram,
   createDammV2Pool,
-  getAccount,
   getDammV2Pool,
   createSeededDlmmPool,
   getDlmmPosition,
@@ -25,6 +22,7 @@ import {
   JupiterMockRoute,
   JUPITER_API_VERSION_CASES,
   SQRT_PRICE_50A_50B,
+  getAssociatedTokenAddress,
 } from "./helpers";
 import { DlmmSingleSided, ZapInstructionsResponse } from "../src/types";
 import { isCreateAtaInstruction } from "../src/helpers/token";
@@ -32,26 +30,24 @@ import { isCreateAtaInstruction } from "../src/helpers/token";
 type TokenSide = "X" | "Y";
 
 interface UserBalances {
-  tokenX: BN;
-  tokenY: BN;
+  tokenX: bigint;
+  tokenY: bigint;
 }
 
-function snapshotUserBalances(
+async function snapshotUserBalances(
   svm: LiteSVM,
-  lbPair: PublicKey,
-  user: PublicKey,
-): UserBalances {
+  lbPair: Address,
+  user: Address,
+): Promise<UserBalances> {
   const lbPairState = getLbPair(svm, lbPair);
-  const userTokenX = getAssociatedTokenAddressSync(
+  const userTokenX = await getAssociatedTokenAddress(
     lbPairState.tokenXMint,
     user,
-    true,
     getTokenProgram(svm, lbPairState.tokenXMint),
   );
-  const userTokenY = getAssociatedTokenAddressSync(
+  const userTokenY = await getAssociatedTokenAddress(
     lbPairState.tokenYMint,
     user,
-    true,
     getTokenProgram(svm, lbPairState.tokenYMint),
   );
   return {
@@ -60,21 +56,21 @@ function snapshotUserBalances(
   };
 }
 
-function balanceOf(balances: UserBalances, side: TokenSide): BN {
+function balanceOf(balances: UserBalances, side: TokenSide): bigint {
   return side === "X" ? balances.tokenX : balances.tokenY;
 }
 
 describe("Zap in DLMM indirect", () => {
   let svm: LiteSVM;
-  let user: Keypair;
-  let admin: Keypair;
-  let tokenXMint: PublicKey;
-  let tokenYMint: PublicKey;
-  let tokenCMint: PublicKey;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
+  let tokenYMint: Address;
+  let tokenCMint: Address;
   let restoreJupiterFetch: (() => void) | null = null;
 
   const binDelta = 34;
-  const zapInAmount = new BN("1000000000");
+  const zapInAmount = 1000000000n;
 
   afterEach(() => {
     if (restoreJupiterFetch) {
@@ -83,34 +79,34 @@ describe("Zap in DLMM indirect", () => {
     }
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
     svm = startSvm();
 
-    user = generateKpAndFund(svm);
-    admin = generateKpAndFund(svm);
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
 
-    tokenXMint = createToken(svm, admin, admin.publicKey, null);
-    tokenYMint = createToken(svm, admin, admin.publicKey, null);
-    tokenCMint = createToken(svm, admin, admin.publicKey, null);
-    mintToken(svm, admin, tokenXMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, admin.publicKey);
-    mintToken(svm, admin, tokenCMint, admin, admin.publicKey);
+    tokenXMint = await createToken(svm, admin, admin.address, null);
+    tokenYMint = await createToken(svm, admin, admin.address, null);
+    tokenCMint = await createToken(svm, admin, admin.address, null);
+    await mintToken(svm, admin, tokenXMint, admin, admin.address);
+    await mintToken(svm, admin, tokenYMint, admin, admin.address);
+    await mintToken(svm, admin, tokenCMint, admin, admin.address);
 
-    mintToken(svm, admin, tokenXMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenYMint, admin, user.publicKey);
-    mintToken(svm, admin, tokenCMint, admin, user.publicKey);
+    await mintToken(svm, admin, tokenXMint, admin, user.address);
+    await mintToken(svm, admin, tokenYMint, admin, user.address);
+    await mintToken(svm, admin, tokenCMint, admin, user.address);
   });
 
-  function mintOf(side: TokenSide): PublicKey {
+  function mintOf(side: TokenSide): Address {
     return side === "X" ? tokenXMint : tokenYMint;
   }
 
   // One DAMM V2 pool per pool token stands in for the Jupiter leg from token C to it.
   async function mockJupiterLegs(
     sides: TokenSide[],
-    intermediateMints: PublicKey[] = [],
+    intermediateMints: Address[] = [],
   ) {
-    const cpAmm = new CpAmm(createLiteSvmConnection(svm));
+    const cpAmm = new CpAmm(createSvmRpc(svm));
     const routes: JupiterMockRoute[] = [];
     for (const side of sides) {
       const outputMint = mintOf(side);
@@ -124,10 +120,10 @@ describe("Zap in DLMM indirect", () => {
       const quote = cpAmm.getQuote({
         inAmount: zapInAmount,
         inputTokenMint: tokenCMint,
-        slippage: 0.5,
-        poolState: getDammV2Pool(svm, swapPool) as any,
-        currentTime: Number(svm.getClock().unixTimestamp),
-        currentSlot: Number(svm.getClock().slot),
+        slippage: 50,
+        poolState: getDammV2Pool(svm, swapPool),
+        currentTime: svm.getClock().unixTimestamp,
+        currentSlot: svm.getClock().slot,
         tokenADecimal: 9,
         tokenBDecimal: 9,
       });
@@ -140,38 +136,38 @@ describe("Zap in DLMM indirect", () => {
     }
     restoreJupiterFetch = mockJupiterFetch(
       svm,
-      user.publicKey,
+      user.address,
       tokenCMint,
       routes,
     ).restore;
   }
 
   // Send the zap-in instructions packed into as few v0 transactions as fit, each with the maximum compute limit.
-  function sendZapIn(
+  async function sendZapIn(
     result: {
-      position: Keypair;
+      position: KeyPairSigner;
     } & ZapInstructionsResponse,
   ) {
-    sendV0Instructions(
+    await sendV0Instructions(
       svm,
       result.instructions,
-      result.addressLookupTableAccounts,
-      [user, result.position],
+      result.addressesByLookupTableAddress,
+      user,
       1_400_000,
     );
   }
 
   async function expectPosition(
-    lbPair: PublicKey,
-    position: PublicKey,
+    lbPair: Address,
+    position: Address,
     range: { minDeltaId: number; maxDeltaId: number },
   ) {
     const { activeId } = getLbPair(svm, lbPair);
     const { positionData } = await getDlmmPosition(svm, lbPair, position);
 
-    expect(positionData.owner.equals(user.publicKey)).to.be.true;
-    expect(positionData.lowerBinId).to.equal(activeId + range.minDeltaId);
-    expect(positionData.upperBinId).to.equal(activeId + range.maxDeltaId);
+    expect(positionData.owner).toBe(user.address);
+    expect(positionData.lowerBinId).toBe(activeId + range.minDeltaId);
+    expect(positionData.upperBinId).toBe(activeId + range.maxDeltaId);
     return positionData;
   }
 
@@ -190,7 +186,7 @@ describe("Zap in DLMM indirect", () => {
 
         const result = await zapInDlmmIndirect(
           svm,
-          user.publicKey,
+          user,
           tokenCMint,
           lbPair,
           zapInAmount,
@@ -198,17 +194,15 @@ describe("Zap in DLMM indirect", () => {
           config,
         );
 
-        sendZapIn(result);
+        await sendZapIn(result);
 
         const positionData = await expectPosition(
           lbPair,
-          result.position.publicKey,
+          result.position.address,
           { minDeltaId: -binDelta, maxDeltaId: binDelta },
         );
-        expect(positionData.totalXAmountExcludeTransferFee.gt(new BN(0))).to.be
-          .true;
-        expect(positionData.totalYAmountExcludeTransferFee.gt(new BN(0))).to.be
-          .true;
+        expect(positionData.totalXAmountExcludeTransferFee > 0n).toBe(true);
+        expect(positionData.totalYAmountExcludeTransferFee > 0n).toBe(true);
       });
 
       // Both Jupiter swaps route through token D, so each one's setup creates the user's token D
@@ -220,12 +214,12 @@ describe("Zap in DLMM indirect", () => {
           tokenXMint,
           tokenYMint,
         );
-        const tokenDMint = createToken(svm, admin, admin.publicKey, null);
+        const tokenDMint = await createToken(svm, admin, admin.address, null);
         await mockJupiterLegs(["X", "Y"], [tokenDMint]);
 
         const result = await zapInDlmmIndirect(
           svm,
-          user.publicKey,
+          user,
           tokenCMint,
           lbPair,
           zapInAmount,
@@ -235,19 +229,18 @@ describe("Zap in DLMM indirect", () => {
 
         const createdAccounts = result.instructions
           .filter(isCreateAtaInstruction)
-          .map((ix) => ix.keys[1].pubkey.toBase58());
-        expect(new Set(createdAccounts).size).to.equal(createdAccounts.length);
-        const userTokenD = getAssociatedTokenAddressSync(
+          .map((ix) => ix.accounts![1].address);
+        expect(new Set(createdAccounts).size).toBe(createdAccounts.length);
+        const userTokenD = await getAssociatedTokenAddress(
           tokenDMint,
-          user.publicKey,
-          true,
+          user.address,
           getTokenProgram(svm, tokenDMint),
         );
-        expect(createdAccounts).to.include(userTokenD.toBase58());
+        expect(createdAccounts).toContain(userTokenD);
 
-        sendZapIn(result);
+        await sendZapIn(result);
 
-        expect(getAccount(svm, userTokenD)).to.not.be.null;
+        expect(svm.getAccount(userTokenD).exists).toBe(true);
       });
 
       // A single-sided position sits entirely on one side of the active bin and only takes
@@ -270,11 +263,11 @@ describe("Zap in DLMM indirect", () => {
           );
           await mockJupiterLegs([side]);
 
-          const pre = snapshotUserBalances(svm, lbPair, user.publicKey);
+          const pre = await snapshotUserBalances(svm, lbPair, user.address);
 
           const result = await zapInDlmmIndirect(
             svm,
-            user.publicKey,
+            user,
             tokenCMint,
             lbPair,
             zapInAmount,
@@ -282,17 +275,17 @@ describe("Zap in DLMM indirect", () => {
             config,
           );
 
-          sendZapIn(result);
+          await sendZapIn(result);
 
           // The other pool token is never touched.
-          const post = snapshotUserBalances(svm, lbPair, user.publicKey);
-          expect(balanceOf(post, other).eq(balanceOf(pre, other))).to.be.true;
+          const post = await snapshotUserBalances(svm, lbPair, user.address);
+          expect(balanceOf(post, other) === balanceOf(pre, other)).toBe(true);
 
           // Only the deposited token goes in, but shares in the active bin claim a slice of
           // both reserves, so the other side is small rather than zero.
           const positionData = await expectPosition(
             lbPair,
-            result.position.publicKey,
+            result.position.address,
             range,
           );
           const deposited =
@@ -303,8 +296,8 @@ describe("Zap in DLMM indirect", () => {
             side === "X"
               ? positionData.totalYAmountExcludeTransferFee
               : positionData.totalXAmountExcludeTransferFee;
-          expect(deposited.gt(new BN(0))).to.be.true;
-          expect(deposited.gt(rest)).to.be.true;
+          expect(deposited > 0n).toBe(true);
+          expect(deposited > rest).toBe(true);
         });
       }
     });
