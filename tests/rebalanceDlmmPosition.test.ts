@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
 
 import { type Address, type KeyPairSigner } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
@@ -10,8 +11,11 @@ import {
   sendInstructions,
   sendV0Instructions,
   createSvmRpc,
+  createNativeMint,
   createToken,
   mintToken,
+  getAssociatedTokenAddress,
+  addDlmmSolReward,
   createDammV2Pool,
   getDammV2Pool,
   createSeededDlmmPool,
@@ -22,6 +26,8 @@ import {
   rebalanceDlmmPosition,
   mockJupiterFetch,
   DLMM_LIQUIDITY_AMOUNT,
+  DLMM_SEED_LIQUIDITY_AMOUNT,
+  LAMPORTS_PER_SOL,
   SQRT_PRICE_50A_50B,
 } from "./helpers";
 import { DlmmDirectSwapQuoteRoute, DlmmSwapType } from "../src/types";
@@ -214,6 +220,47 @@ describe("Rebalance DLMM position", () => {
       });
     }
   }
+
+  it("unwraps a reward paid in SOL", async () => {
+    createNativeMint(svm);
+    const lbPair = await createSeededDlmmPool(
+      svm,
+      admin,
+      tokenXMint,
+      tokenYMint,
+    );
+    const { position } = await createDlmmPositionAndAddLiquidity(
+      svm,
+      user,
+      lbPair,
+      DLMM_SEED_LIQUIDITY_AMOUNT,
+      DLMM_SEED_LIQUIDITY_AMOUNT,
+    );
+    await addDlmmSolReward(svm, admin, lbPair, 10n * LAMPORTS_PER_SOL);
+    mockJupiterLosing("X");
+
+    const lamports = svm.getBalance(user.address) ?? 0n;
+    const result = await rebalanceDlmmPosition(svm, user, lbPair, position, {
+      minDeltaId: -binDelta,
+      maxDeltaId: binDelta,
+    });
+    await sendV0Instructions(
+      svm,
+      result.instructions,
+      result.addressesByLookupTableAddress,
+      user,
+      1_400_000,
+    );
+
+    const wrappedSolAccount = await getAssociatedTokenAddress(
+      NATIVE_MINT,
+      user.address,
+    );
+    expect(svm.getAccount(wrappedSolAccount).exists).toBe(false);
+    expect(svm.getBalance(user.address)).toBeGreaterThan(
+      lamports + LAMPORTS_PER_SOL,
+    );
+  });
 
   // The instructions must also work for a client that sends legacy transactions without lookup tables.
   it(`rebalance - price moves ${PRICE_MOVES[0].direction}, balancing swap via ${ROUTES[0].name}, sent as legacy transactions`, async () => {

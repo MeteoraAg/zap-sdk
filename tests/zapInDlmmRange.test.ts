@@ -17,8 +17,10 @@ import {
   createToken,
   dlmmBinArrayExists,
   generateKpAndFund,
+  getAssociatedTokenAddress,
   getDlmmPosition,
   getLbPair,
+  getTokenBalance,
   LAMPORTS_PER_SOL,
   mintToken,
   mockJupiterFetch,
@@ -34,9 +36,12 @@ import {
 import {
   DLMM_PROGRAM_ADDRESS,
   DlmmDirectSwapQuoteRoute,
+  DlmmSingleSided,
   DlmmSwapType,
+  deriveLedgerAccount,
   estimateDlmmDirectSwap,
   estimateDlmmRebalanceSwap,
+  getDlmmZapInBinArrays,
   type ZapInstructionsResponse,
 } from "../src";
 
@@ -421,6 +426,143 @@ describe("DLMM zap range", () => {
     expect(result.postSwapX).toBe(1n);
   });
 
+  // At these prices, those of a token with 9 decimals against one with 6 that is worth the same,
+  // 100 units of the input buy less than one unit of the other token.
+  for (const { inputSide, activeId, range } of [
+    {
+      inputSide: "X",
+      activeId: -6931,
+      range: { minDeltaId: -20, maxDeltaId: 0 },
+    },
+    {
+      inputSide: "Y",
+      activeId: 6931,
+      range: { minDeltaId: 1, maxDeltaId: 20 },
+    },
+    {
+      inputSide: "X",
+      activeId: -6931,
+      range: { minDeltaId: -20, maxDeltaId: 20 },
+    },
+  ]) {
+    it(`token ${inputSide} too small to swap for a range of ${range.minDeltaId}..${range.maxDeltaId} leaves the wallet's other token alone`, async () => {
+      const lbPair = await createDlmmPoolWithRange(
+        svm,
+        admin,
+        tokenXMint,
+        tokenYMint,
+        activeId,
+        { lowerBinId: activeId - 30, upperBinId: activeId + 30 },
+      );
+      const [inputTokenMint, otherTokenMint] =
+        inputSide === "X" ? [tokenXMint, tokenYMint] : [tokenYMint, tokenXMint];
+      const otherTokenAccount = await getAssociatedTokenAddress(
+        otherTokenMint,
+        user.address,
+      );
+      const otherTokenBalance = getTokenBalance(svm, otherTokenAccount);
+
+      const result = await zapInDlmmDirect(
+        svm,
+        user,
+        inputTokenMint,
+        lbPair,
+        100n,
+        { range },
+        { disableJupiter: true },
+      );
+      await send(result);
+
+      expect(result.estimate.result.swapType).toBe(DlmmSwapType.NoSwap);
+      expect(getTokenBalance(svm, otherTokenAccount)).toBe(otherTokenBalance);
+    });
+  }
+
+  for (const { activeId, amountIn } of [
+    { activeId: ACTIVE_ID, amountIn: 1_500n },
+    // The swap fee takes all of a swap of one unit
+    { activeId: 6931, amountIn: 20n },
+  ]) {
+    it(`swaps about half of ${amountIn} units`, async () => {
+      const lbPair = await createDlmmPoolWithRange(
+        svm,
+        admin,
+        tokenXMint,
+        tokenYMint,
+        activeId,
+        { lowerBinId: activeId - 30, upperBinId: activeId + 30 },
+      );
+      const { result } = await estimateDlmmDirectSwap({
+        user: user.address,
+        amountIn,
+        inputTokenMint: tokenXMint,
+        lbPair,
+        rpc: createSvmRpc(svm),
+        swapSlippageBps: 100,
+        minDeltaId: -20,
+        maxDeltaId: 20,
+        strategy: StrategyType.Spot,
+        config: { disableJupiter: true },
+      });
+      expect(Number(result.swapAmount) / Number(amountIn)).toBeCloseTo(0.5, 1);
+    });
+  }
+
+  it("a zap in and a rebalance create a ledger account that is not initialized", async () => {
+    const lbPair = await createDlmmPoolWithRange(
+      svm,
+      admin,
+      tokenXMint,
+      tokenYMint,
+      ACTIVE_ID,
+      SEED_RANGE,
+    );
+    const range = { minDeltaId: -20, maxDeltaId: 20 };
+    const ledger = await deriveLedgerAccount(user.address);
+
+    svm.airdrop(ledger, lamports(LAMPORTS_PER_SOL));
+    const zapIn = await zapInDlmmDirect(svm, user, tokenXMint, lbPair, AMOUNT, {
+      range,
+    });
+    await send(zapIn);
+
+    svm.expireBlockhash();
+    svm.airdrop(ledger, lamports(LAMPORTS_PER_SOL));
+    const { address } = zapIn.position;
+    await send(await rebalanceDlmmPosition(svm, user, lbPair, address, range));
+
+    await expectRange(lbPair, address, range);
+  });
+
+  it("does not pass a bitmap extension that is not initialized", async () => {
+    const lbPair = await createDlmmPoolWithRange(
+      svm,
+      admin,
+      tokenXMint,
+      tokenYMint,
+      ACTIVE_ID,
+      SEED_RANGE,
+    );
+    const [bitmapExtension] = await deriveBinArrayBitmapExtension(
+      lbPair,
+      DLMM_PROGRAM_ADDRESS,
+    );
+    svm.airdrop(bitmapExtension, lamports(LAMPORTS_PER_SOL));
+
+    const { binArrayBitmapExtension } = await getDlmmZapInBinArrays(
+      createSvmRpc(svm),
+      {
+        user,
+        lbPair,
+        activeId: ACTIVE_ID,
+        minDeltaId: -20,
+        maxDeltaId: 20,
+        maxActiveBinSlippage: 3,
+      },
+    );
+    expect(binArrayBitmapExtension).toBeNull();
+  });
+
   describe("rebalance", () => {
     const RANGE = { lowerBinId: ACTIVE_ID - 20, upperBinId: ACTIVE_ID + 20 };
 
@@ -544,6 +686,39 @@ describe("DLMM zap range", () => {
       expect(
         Number(positionData.totalYAmount) / Number(2n * AMOUNT),
       ).toBeGreaterThan(0.95);
+      await expectRange(lbPair, position, range);
+    });
+
+    it("into token X from the active bin up swaps all of token Y", async () => {
+      const lbPair = await createDlmmPoolWithRange(
+        svm,
+        admin,
+        tokenXMint,
+        tokenYMint,
+        ACTIVE_ID,
+        SEED_RANGE,
+      );
+      const { position } = await createDlmmPositionAndAddLiquidity(
+        svm,
+        user,
+        lbPair,
+        AMOUNT,
+        AMOUNT,
+        RANGE,
+      );
+      const range = { minDeltaId: 0, maxDeltaId: 20 };
+      const result = await rebalanceDlmmPosition(svm, user, lbPair, position, {
+        ...range,
+        singleSided: DlmmSingleSided.X,
+      });
+      expect(result.estimate.context.singleSided).toBe(DlmmSingleSided.X);
+      await send(result);
+
+      // The share in the active bin is worth some token Y too, because that bin holds both.
+      const { positionData } = await getDlmmPosition(svm, lbPair, position);
+      const deposited =
+        Number(positionData.totalXAmount) + Number(positionData.totalYAmount);
+      expect(deposited / Number(2n * AMOUNT)).toBeGreaterThan(0.95);
       await expectRange(lbPair, position, range);
     });
 

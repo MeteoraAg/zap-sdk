@@ -74,6 +74,15 @@ function getAmountsPerMultiplier(
   return { amountX, amountY };
 }
 
+/** What `amount` can fund after every range rounds its deposit up, by less than one unit each */
+function getDepositBudget(
+  ranges: DlmmProPositionRangeParameters[],
+  amount: bigint,
+): bigint {
+  const rangeCount = BigInt(ranges.length);
+  return amount > rangeCount ? amount - rangeCount : 0n;
+}
+
 /**
  * The multiplier `zap_in_dlmm_pro` sizes the deposit with, mirroring `get_balanced_multiplier` of
  * the zap program: the largest one whose deposit of `multiplier * weight` liquidity into every
@@ -92,7 +101,6 @@ export function getDlmmProZapInMultiplier(args: {
 }): bigint {
   const { ranges, amountX, amountY } = args;
   const amountsPerMultiplier = getAmountsPerMultiplier(ranges, args);
-  const rangeCount = BigInt(ranges.length);
   const maxWeight = Math.max(1, ...ranges.map((range) => range.weight));
 
   // DLMM Pro computes `multiplier * weight` in u128
@@ -104,9 +112,8 @@ export function getDlmmProZapInMultiplier(args: {
     if (amountPerMultiplier === 0n) {
       continue;
     }
-    // every range rounds its deposit up, by less than one unit each
-    const budget = amount > rangeCount ? amount - rangeCount : 0n;
-    const affordable = (budget << 64n) / amountPerMultiplier;
+    const affordable =
+      (getDepositBudget(ranges, amount) << 64n) / amountPerMultiplier;
     if (affordable < multiplier) {
       multiplier = affordable;
     }
@@ -425,11 +432,15 @@ export async function estimateDlmmProDirectSwap({
       tickCurrentId: nextTickId,
       sqrtPrice: nextSqrtPrice,
     });
-    return (
-      getDepositAmount(snapshot, inputMint, amountIn - swapAmount) * needOut >=
-      getDepositAmount(snapshot, outputMint, transferFeeExcludedOutAmount) *
-        needIn
+    const budgetIn = getDepositBudget(
+      ranges,
+      getDepositAmount(snapshot, inputMint, amountIn - swapAmount),
     );
+    const budgetOut = getDepositBudget(
+      ranges,
+      getDepositAmount(snapshot, outputMint, transferFeeExcludedOutAmount),
+    );
+    return budgetIn * needOut >= budgetOut * needIn;
   };
   let swapAmount = 0n;
   let tooLargeSwapAmount = amountIn + 1n;

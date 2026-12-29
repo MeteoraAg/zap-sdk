@@ -193,22 +193,22 @@ async function fetchJupiterSwapInstructionV1(
     quoteResponse,
   };
 
-  let response = null;
+  let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
       headers: jupiterHeaders(apiKey, true),
       body: JSON.stringify(requestBody),
     });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Jupiter swap instruction failed (${response.status}): ${errorText}`,
-      );
-    }
   } catch (error) {
     throw new Error(`Jupiter swap instruction failed to fetch`);
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(
+      `Jupiter swap instruction failed (${response.status}): ${errorText}`,
+    );
   }
 
   return (await response.json()) as JupiterSwapInstructionResponse;

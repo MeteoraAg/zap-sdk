@@ -369,6 +369,7 @@ export async function zapInDlmmDirect(
   lbPair: Address,
   amountIn: bigint,
   options: ZapInDlmmOptions = {},
+  config: ZapConfig = {},
 ): Promise<
   {
     position: KeyPairSigner;
@@ -376,7 +377,7 @@ export async function zapInDlmmDirect(
   } & ZapInstructionsResponse
 > {
   const rpc = createSvmRpc(svm);
-  const zap = new Zap(rpc);
+  const zap = new Zap(rpc, config);
   const { minDeltaId, maxDeltaId, favorXInActiveId } =
     getZapInDlmmRange(options);
 
@@ -392,6 +393,7 @@ export async function zapInDlmmDirect(
     strategy: StrategyType.Spot,
     jupiterQuoteOptions: { maxAccounts: 50 },
     singleSided: options.singleSided,
+    config,
   });
 
   const params = await zap.getZapInDlmmDirectParams({
@@ -473,12 +475,17 @@ export async function rebalanceDlmmPosition(
   user: KeyPairSigner,
   lbPair: Address,
   position: Address,
-  range = { minDeltaId: -34, maxDeltaId: 34 },
+  range: {
+    minDeltaId: number;
+    maxDeltaId: number;
+    singleSided?: DlmmSingleSided;
+  } = { minDeltaId: -34, maxDeltaId: 34 },
+  config: ZapConfig = {},
 ): Promise<
   RebalanceDlmmPositionResponse & { estimate: DlmmDirectRebalanceEstimate }
 > {
   const rpc = createSvmRpc(svm);
-  const zap = new Zap(rpc);
+  const zap = new Zap(rpc, config);
 
   const estimate = await estimateDlmmRebalanceSwap({
     user: user.address,
@@ -489,12 +496,13 @@ export async function rebalanceDlmmPosition(
     ...range,
     strategy: StrategyType.Spot,
     jupiterQuoteOptions: { maxAccounts: 50 },
+    config,
   });
 
   const result = await zap.rebalanceDlmmPosition({
     user,
     liquiditySlippageBps: 50,
-    favorXInActiveId: false,
+    favorXInActiveId: range.singleSided === DlmmSingleSided.X,
     directSwapEstimate: estimate.result,
     ...estimate.context,
   });
@@ -531,6 +539,7 @@ export type ZapInDlmmProOptions = {
   // Multiplier slippage bound from the estimate. No bound when omitted.
   getMinMultiplier?: (estimatedMultiplier: bigint) => bigint;
   leftover?: DlmmProLeftoverParameters;
+  swapSlippageBps?: number;
 };
 
 const ZAP_IN_DLMM_PRO_MAX_TICK_SLIPPAGE = 10;
@@ -560,7 +569,7 @@ export async function zapInDlmmProDirect(
     inputTokenMint,
     pool,
     rpc,
-    swapSlippageBps: 150,
+    swapSlippageBps: options.swapSlippageBps ?? 150,
     ranges,
     jupiterQuoteOptions: { maxAccounts: 50 },
   });

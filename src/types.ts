@@ -476,6 +476,7 @@ export interface EstimateDlmmRebalanceSwapParams {
   maxDeltaId: number;
   swapSlippageBps: number;
   strategy: StrategyType;
+  singleSided?: DlmmSingleSided;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.
    * The helper sends its slippage argument as `slippageBps`, and these parameters override it.

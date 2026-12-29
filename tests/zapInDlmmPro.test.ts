@@ -340,6 +340,93 @@ describe("Zap in DLMM Pro", () => {
       expect(unusedX >= 0n && unusedX < 10n).toBe(true);
     });
 
+    // The range ends at the pool price, so after the swap it takes almost none of the input token.
+    // What is kept of it must still cover the unit a deposit rounds up.
+    for (const { inputSide, range } of [
+      { inputSide: "X", range: { tickLowerId: -30, tickUpperId: 0 } },
+      { inputSide: "Y", range: { tickLowerId: 0, tickUpperId: 30 } },
+    ] as const) {
+      it(`zap in direct - a small amount of token${inputSide} into a range on the other side that ends at the pool price`, async () => {
+        mockJupiterLosing(inputSide);
+        const ranges = [{ ...range, weight: 1 }];
+        const amountIn = 1000000n;
+        const outputMint = mintOf(otherSide(inputSide));
+        const preOutput = await userBalance(outputMint);
+
+        const result = await zapInDlmmProDirect(
+          svm,
+          user,
+          mintOf(inputSide),
+          pool,
+          amountIn,
+          ranges,
+          { getMinMultiplier: (multiplier) => multiplier },
+        );
+        await sendZapIn(result);
+
+        await expectPosition(result.nftMint.address, ranges);
+        const unusedOutput = (await userBalance(outputMint)) - preOutput;
+        expect(unusedOutput >= 0n && unusedOutput < amountIn / 1000n).toBe(
+          true,
+        );
+      });
+    }
+
+    it("zap in direct - swaps with a slippage of a fraction of a basis point", async () => {
+      mockJupiterLosing("X");
+
+      const result = await zapInDlmmProDirect(
+        svm,
+        user,
+        tokenXMint,
+        pool,
+        zapInAmount,
+        TWO_SIDED_RANGES,
+        { swapSlippageBps: 12.5 },
+      );
+      await sendZapIn(result);
+
+      await expectPosition(result.nftMint.address, TWO_SIDED_RANGES);
+    });
+
+    for (const { name, ranges, leftover } of [
+      {
+        name: "range",
+        ranges: [{ tickLowerId: -80000, tickUpperId: 80000, weight: 1 }],
+      },
+      {
+        name: "leftover range",
+        ranges: TWO_SIDED_RANGES,
+        leftover: {
+          rangeX: { innerTickId: 0, outerTickId: 80000 },
+          rangeY: { innerTickId: 0, outerTickId: -80000 },
+          isInnerTickRelative: true,
+        },
+      },
+    ]) {
+      it(`zap in direct - with a ${name} past the pool's own bitmap creates the bitmap extension`, async () => {
+        mockJupiterLosing("X");
+
+        const result = await zapInDlmmProDirect(
+          svm,
+          user,
+          tokenXMint,
+          pool,
+          zapInAmount,
+          ranges,
+          { leftover },
+        );
+        await sendZapIn(result);
+
+        await expectPosition(result.nftMint.address, ranges);
+        const { isBitmapExtensionInitialized } = await getDlmmProPool(
+          svm,
+          pool,
+        );
+        expect(isBitmapExtensionInitialized).toBe(1);
+      });
+    }
+
     // Jupiter quotes twice what its route pays, so it wins over the pool and the swap is sized too
     // small: token Y runs out first and half of the token X kept for the shape is left over.
     describe("via Jupiter", () => {

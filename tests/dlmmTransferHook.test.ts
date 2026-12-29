@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { LiteSVM } from "litesvm";
 import {
   address,
+  generateKeyPairSigner,
   getAddressEncoder,
   getProgramDerivedAddress,
   lamports,
@@ -11,27 +12,37 @@ import {
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { MAX_BIN_ARRAY_SIZE } from "@meteora-ag/dlmm";
+import { deriveLimitOrder } from "@meteora-ag/dlmm-pro-sdk";
 
 import {
   startSvm,
   generateKpAndFund,
+  sendInstructions,
   sendV0Instructions,
+  signAndSendTransaction,
   createTransferHookToken,
   mintToken,
   getAssociatedTokenAddress,
   getTokenBalance,
   createDlmmPool,
   createDlmmTokenBadge,
+  createDlmmProTokenBadge,
+  createSeededDlmmProPool,
+  createSvmRpc,
   createBinArrays,
   getDlmmPosition,
+  getDlmmProPositionRanges,
   getLbPair,
   mockJupiterFetch,
   rebalanceDlmmPosition,
   swapDlmm,
   zapInDlmmDirect,
+  zapInDlmmProDirect,
   zapOutDlmm,
+  zapOutDlmmPro,
 } from "./helpers";
 import { DlmmSingleSided, type ZapInstructionsResponse } from "../src/types";
+import { Zap } from "../src/zap";
 
 // The Compute Budget program returns without reading its input, so it can stand in for a hook.
 const HOOK_PROGRAM_ADDRESS = address(
@@ -212,6 +223,114 @@ describe("DLMM pool whose tokens have a transfer hook", () => {
       TOKEN_2022_PROGRAM_ADDRESS,
     );
     await send(zapOut, user);
+
+    expect(getTokenBalance(svm, userTokenY)).toBeGreaterThan(preTokenY);
+  });
+});
+
+describe("DLMM Pro pool whose tokens have a transfer hook", () => {
+  let svm: LiteSVM;
+  let user: KeyPairSigner;
+  let admin: KeyPairSigner;
+  let tokenXMint: Address;
+  let tokenYMint: Address;
+  let pool: Address;
+
+  const amountIn = 1_000_000_000n;
+
+  beforeEach(async () => {
+    svm = startSvm();
+    user = await generateKpAndFund(svm);
+    admin = await generateKpAndFund(svm);
+
+    const createMint = async () => {
+      const mint = await createTransferHookToken(
+        svm,
+        admin,
+        HOOK_PROGRAM_ADDRESS,
+      );
+      await createExtraAccountMetaList(svm, mint);
+      for (const owner of [admin.address, user.address]) {
+        await mintToken(
+          svm,
+          admin,
+          mint,
+          admin,
+          owner,
+          TOKEN_2022_PROGRAM_ADDRESS,
+        );
+      }
+      return mint;
+    };
+    tokenXMint = await createMint();
+    tokenYMint = await createMint();
+    pool = await createSeededDlmmProPool(svm, admin, tokenXMint, tokenYMint, {
+      tokenBadgeX: await createDlmmProTokenBadge(svm, tokenXMint),
+      tokenBadgeY: await createDlmmProTokenBadge(svm, tokenYMint),
+    });
+  });
+
+  it("zap in direct", async () => {
+    // Jupiter quotes 1 lamport out, so the swap goes through the DLMM Pro pool.
+    const { restore } = mockJupiterFetch(svm, user.address, tokenXMint, [
+      {
+        outputMint: tokenYMint,
+        swapPool: SYSTEM_PROGRAM_ADDRESS,
+        outAmount: 1n,
+      },
+    ]);
+    const { instructions, nftMint } = await zapInDlmmProDirect(
+      svm,
+      user,
+      tokenXMint,
+      pool,
+      amountIn,
+      [{ tickLowerId: -8, tickUpperId: 9, weight: 1 }],
+    ).finally(restore);
+    await sendInstructions(svm, instructions, user, 1_400_000);
+
+    const [position] = await getDlmmProPositionRanges(svm, nftMint.address);
+    expect(position.unlockedLiquidity > 0n).toBe(true);
+  });
+
+  it("crossed limit order that swaps, then rests", async () => {
+    const nftMint = await generateKeyPairSigner();
+    const { instructions } = await new Zap(
+      createSvmRpc(svm),
+    ).openDlmmProCrossedLimitOrder({
+      user,
+      pool,
+      nftMint,
+      isAskSide: true,
+      amount: 10_000n * amountIn,
+      tickId: -8,
+    });
+    await signAndSendTransaction(svm, instructions, user);
+
+    const limitOrder = await deriveLimitOrder(nftMint.address);
+    expect(svm.getAccount(limitOrder).exists).toBe(true);
+  });
+
+  it("zap out", async () => {
+    const userTokenY = await getAssociatedTokenAddress(
+      tokenYMint,
+      user.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    const preTokenY = getTokenBalance(svm, userTokenY);
+
+    const zapOut = await zapOutDlmmPro(svm, user, tokenXMint, pool, amountIn);
+    // The zap out swaps what reaches the token account after it is built, up to `amountIn`.
+    svm.expireBlockhash();
+    await mintToken(
+      svm,
+      admin,
+      tokenXMint,
+      admin,
+      user.address,
+      TOKEN_2022_PROGRAM_ADDRESS,
+    );
+    await sendInstructions(svm, zapOut.instructions, user);
 
     expect(getTokenBalance(svm, userTokenY)).toBeGreaterThan(preTokenY);
   });

@@ -8,8 +8,10 @@ import {
   type InstructionWithAccounts,
   type InstructionWithData,
   type ReadonlyUint8Array,
+  type TransactionSigner,
 } from "@solana/kit";
 import {
+  BITMAP_SIZE,
   derivePoolAuthority,
   deriveReserve,
   deriveTickArray,
@@ -82,6 +84,38 @@ export async function getDlmmProTickArraysForSwap(
     maxTickArrays,
   });
   return tickArrays;
+}
+
+/**
+ * The bitmap extension of the pool, which DLMM Pro reads when a tick array lies outside the bitmap
+ * kept in the pool, and the instruction that creates it when `tickIds` need it and it is missing.
+ */
+export async function getDlmmProBitmapExtension(
+  client: DlmmProClient,
+  funder: TransactionSigner,
+  pool: Address,
+  poolState: Pool,
+  tickIds: number[],
+): Promise<{
+  tickArrayBitmapExtension: Address | null;
+  initInstructions: Instruction[];
+}> {
+  if (poolState.isBitmapExtensionInitialized === 1) {
+    return {
+      tickArrayBitmapExtension: await deriveTickArrayBitmapExtension(pool),
+      initInstructions: [],
+    };
+  }
+  const isNeeded = tickArrayIndexesForTickIds(
+    tickIds,
+    poolState.tickSpacing,
+  ).some((index) => index < -BITMAP_SIZE || index >= BITMAP_SIZE);
+  if (!isNeeded) {
+    return { tickArrayBitmapExtension: null, initInstructions: [] };
+  }
+  const { instructions, tickArrayBitmapExtension } =
+    await client.pool.initializeTickBitmapExtension({ pool, funder });
+  return { tickArrayBitmapExtension, initInstructions: instructions };
 }
 
 /**

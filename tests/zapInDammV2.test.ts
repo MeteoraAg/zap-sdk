@@ -29,6 +29,7 @@ import {
   createDammV2Pool,
   createDammV2PoolWithConfig,
   createPosition,
+  transferPositionNft,
   getTokenBalance,
   getTokenProgram,
   getDammV2Pool,
@@ -201,6 +202,35 @@ describe("Zap in DAMM V2", () => {
       const position = await derivePositionAddress(positionNftMint);
       const positionState = getDammV2Position(svm, position);
       expect(positionState.unlockedLiquidity > 0n).toBe(true);
+    });
+
+    it("zap in direct - into a position whose NFT was transferred to the user", async () => {
+      const pool = await createDammV2Pool({
+        svm,
+        creator: admin,
+        tokenAMint,
+        tokenBMint,
+      });
+      const { position, positionNftMint } = await createPosition(
+        svm,
+        admin,
+        pool,
+      );
+      await transferPositionNft(svm, admin, positionNftMint, user.address);
+
+      const { instructions } = await zapInDammV2Direct(
+        svm,
+        user,
+        tokenAMint,
+        pool,
+        positionNftMint,
+        1_000_000_000n,
+      );
+      await sendInstructions(svm, instructions, user);
+
+      expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(
+        true,
+      );
     });
 
     // Only a SOL input is wrapped. The input here is worth more than the user's 100 SOL,
@@ -817,6 +847,60 @@ describe("Zap in DAMM V2", () => {
       expect(Number(swapInEstimate.inAmount) / Number(amountIn)).toBeCloseTo(
         0.5,
         1,
+      );
+    });
+
+    it("estimates that the pool swaps all of the token it does not hold", async () => {
+      const pool = await createDammV2Pool({
+        svm,
+        creator: admin,
+        tokenAMint,
+        tokenBMint,
+        sqrtPrice: SQRT_PRICE_50A_50B,
+        sqrtMinPrice: SQRT_PRICE_50A_50B,
+      });
+      const amountIn = 1_000_000_000n;
+      const { position, positionNftMint } = await createPosition(
+        svm,
+        user,
+        pool,
+      );
+      const rpc = createSvmRpc(svm);
+      const zap = new Zap(rpc);
+      const params = await zap.getZapInDammV2DirectPoolParams({
+        user,
+        inputTokenMint: tokenBMint,
+        amountIn,
+        pool,
+        positionNftMint,
+        maxSqrtPriceChangeBps: 1000,
+        maxTransferAmountExtendPercentage: 0,
+        slippageBps: 100,
+        ...(await getJupAndDammV2Quotes({
+          rpc,
+          user: user.address,
+          inputTokenMint: tokenBMint,
+          poolState: getDammV2Pool(svm, pool),
+          tokenADecimal: 9,
+          tokenBDecimal: 9,
+          dammV2SlippageBps: 100,
+          jupSlippageBps: 100,
+          config: { disableJupiter: true },
+        })),
+      });
+      expect(params.swapInEstimate).toEqual({
+        inAmount: amountIn,
+        route: ZapInDammV2PoolSwapRoute.DammV2,
+      });
+
+      const before = await snapshotUserBalances(svm, pool, user.address);
+      const { instructions } = await zap.buildZapInDammV2Transaction(params);
+      await sendInstructions(svm, instructions, user);
+      const after = await snapshotUserBalances(svm, pool, user.address);
+      const spent = Number(before.tokenB - after.tokenB);
+      expect(spent / Number(amountIn)).toBeGreaterThan(0.999);
+      expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(
+        true,
       );
     });
 

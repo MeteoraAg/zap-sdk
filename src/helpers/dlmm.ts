@@ -1,6 +1,5 @@
 import {
   AccountRole,
-  fetchEncodedAccount,
   type AccountMeta,
   type AccountSignerMeta,
   type Address,
@@ -38,6 +37,7 @@ import {
   type DlmmDirectEstimateResult,
   type ZapRpc,
 } from "../types";
+import { isAccountOwnedBy } from "./common";
 import { getExtraAccountMetasForTransferHook } from "./token2022";
 
 export async function getLbPairState(
@@ -157,8 +157,8 @@ export async function getDlmmZapInBinArrays(
     lbPair,
     DLMM_PROGRAM_ADDRESS,
   );
-  const [bitmapExtensionAccount, binArraysInReach] = await Promise.all([
-    fetchEncodedAccount(rpc, bitmapExtension),
+  const [bitmapExtensionExists, binArraysInReach] = await Promise.all([
+    isAccountOwnedBy(rpc, bitmapExtension, DLMM_PROGRAM_ADDRESS),
     fetchBinArrayExistence(
       rpc,
       lbPair,
@@ -174,7 +174,7 @@ export async function getDlmmZapInBinArrays(
     ({ index, exists }) => exists || requiredIndexes.includes(index),
   );
   const createsBitmapExtension =
-    !bitmapExtensionAccount.exists &&
+    !bitmapExtensionExists &&
     requiredIndexes.some(isOverflowDefaultBinArrayBitmap);
 
   const initInstructions: (Instruction &
@@ -204,9 +204,7 @@ export async function getDlmmZapInBinArrays(
       role: AccountRole.WRITABLE,
     })),
     binArrayBitmapExtension:
-      bitmapExtensionAccount.exists || createsBitmapExtension
-        ? bitmapExtension
-        : null,
+      bitmapExtensionExists || createsBitmapExtension ? bitmapExtension : null,
     initInstructions,
   };
 }
@@ -259,9 +257,10 @@ export async function getDlmmRemainingAccounts(
     lbPair,
     DLMM_PROGRAM_ADDRESS,
   );
-  const binArrayBitmapExtensionAccount = await fetchEncodedAccount(
+  const binArrayBitmapExtensionExists = await isAccountOwnedBy(
     rpc,
     binArrayBitmapExtension,
+    DLMM_PROGRAM_ADDRESS,
   );
 
   const { remainingAccounts: transferHookAccounts, remainingAccountsInfo } =
@@ -278,7 +277,7 @@ export async function getDlmmRemainingAccounts(
       { address: lbPair, role: AccountRole.WRITABLE },
       // Kit does not compile a transaction with a writable program address, so the accounts left
       // out are read-only.
-      binArrayBitmapExtensionAccount.exists
+      binArrayBitmapExtensionExists
         ? { address: binArrayBitmapExtension, role: AccountRole.WRITABLE }
         : { address: DLMM_PROGRAM_ADDRESS, role: AccountRole.READONLY },
       { address: lbPairState.reserveX, role: AccountRole.WRITABLE },
