@@ -121,12 +121,32 @@ export function getDlmmProZapInMultiplier(args: {
   return multiplier;
 }
 
-function getShare(
+/** What the ranges take of a token per unit of multiplier, and the price at which `cost` buys `out` of it. */
+type SplitSide = { need: bigint; cost: bigint; out: bigint };
+
+/**
+ * The part of `amount` to spend on `side`, so that both parts buy the tokens in the ratio the
+ * ranges take them. Each side first gets what rounding uses up, one unit for every range and one
+ * for the swap, and one unit to deposit.
+ */
+function getSplit(
+  ranges: DlmmProPositionRangeParameters[],
   amount: bigint,
-  shareValue: bigint,
-  otherValue: bigint,
+  side: SplitSide,
+  otherSide: SplitSide,
 ): bigint {
-  return (amount * shareValue) / (shareValue + otherValue);
+  if (side.need === 0n || otherSide.need === 0n) {
+    return side.need === 0n ? 0n : amount;
+  }
+  const getReserve = ({ cost, out }: SplitSide) =>
+    out === 0n ? amount : ((BigInt(ranges.length) + 2n) * cost) / out + 1n;
+  const reserve = getReserve(side);
+  const rest = amount - reserve - getReserve(otherSide);
+  const share = side.need * side.cost * otherSide.out;
+  const otherShare = otherSide.need * otherSide.cost * side.out;
+  return rest > 0n
+    ? reserve + (rest * share) / (share + otherShare)
+    : (amount * share) / (share + otherShare);
 }
 
 /**
@@ -347,10 +367,14 @@ export async function estimateDlmmProDirectSwap({
     };
   };
 
-  // (amountIn - swapAmount) / (swapAmount * rateOut / rateIn) = needIn / needOut
   const [needIn, needOut] = getNeeds(poolState);
   const getSwapAmount = (rateIn: bigint, rateOut: bigint) =>
-    getShare(amountIn, needOut * rateIn, needIn * rateOut);
+    getSplit(
+      ranges,
+      amountIn,
+      { need: needOut, cost: rateIn, out: rateOut },
+      { need: needIn, cost: 1n, out: 1n },
+    );
 
   // price of tokenX in tokenY = sqrtPrice^2 / 2^128
   const sqrtPriceSquared = poolState.sqrtPrice ** 2n;
@@ -453,15 +477,26 @@ export async function estimateDlmmProDirectSwap({
     }
   }
 
-  const poolQuote = swapAmount === 0n ? null : quotePoolSwap(swapAmount);
-  return toEstimate(
-    poolQuote && {
-      inAmount: swapAmount,
-      outAmount: poolQuote.quote.transferFeeExcludedOutAmount,
-      route: DlmmProDirectSwapQuoteRoute.DlmmPro,
-      originalQuote: poolQuote,
-    },
-  );
+  const toPoolEstimate = (amount: bigint) => {
+    const poolQuote = amount === 0n ? null : quotePoolSwap(amount);
+    return toEstimate(
+      poolQuote && {
+        inAmount: amount,
+        outAmount: poolQuote.quote.transferFeeExcludedOutAmount,
+        route: DlmmProDirectSwapQuoteRoute.DlmmPro,
+        originalQuote: poolQuote,
+      },
+    );
+  };
+  const estimate = toPoolEstimate(swapAmount);
+  if (tooLargeSwapAmount > amountIn) {
+    return estimate;
+  }
+  // The output comes in whole units, so the first swap that is too large can still fund more
+  const nextEstimate = toPoolEstimate(tooLargeSwapAmount);
+  return nextEstimate.result.multiplier > estimate.result.multiplier
+    ? nextEstimate
+    : estimate;
 }
 
 /**
@@ -553,15 +588,19 @@ export async function estimateDlmmProIndirectSwap({
 
   let quotes = initialQuotes;
   if (initialQuotes.swapToX && initialQuotes.swapToY) {
-    // outX / outY = needX / needY, with each output at the rate of its initial quote
-    const refinedSwapAmountToX = getShare(
+    const refinedSwapAmountToX = getSplit(
+      ranges,
       amountIn,
-      needX *
-        BigInt(initialQuotes.swapToY.outAmount) *
-        initialQuotes.swapAmountToX,
-      needY *
-        BigInt(initialQuotes.swapToX.outAmount) *
-        initialQuotes.swapAmountToY,
+      {
+        need: needX,
+        cost: initialQuotes.swapAmountToX,
+        out: BigInt(initialQuotes.swapToX.outAmount),
+      },
+      {
+        need: needY,
+        cost: initialQuotes.swapAmountToY,
+        out: BigInt(initialQuotes.swapToY.outAmount),
+      },
     );
     quotes = (await getQuotes(refinedSwapAmountToX)) ?? initialQuotes;
   }

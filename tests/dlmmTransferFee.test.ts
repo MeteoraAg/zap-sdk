@@ -93,6 +93,7 @@ describe("DLMM pool whose tokens have a transfer fee", () => {
         AMOUNT,
         { lowerBinId: ACTIVE_ID - 20, upperBinId: ACTIVE_ID + 20 },
       );
+      const { positionData } = await getDlmmPosition(svm, lbPair, position);
       const mint = side === "X" ? tokenXMint : tokenYMint;
       const balance = await balanceOf(mint);
 
@@ -107,6 +108,10 @@ describe("DLMM pool whose tokens have a transfer fee", () => {
       expect(result.estimate.result.swapType).toBe(
         side === "X" ? DlmmSwapType.XToY : DlmmSwapType.YToX,
       );
+      const { currentBalances } = result.estimation;
+      expect(
+        Number(currentBalances.tokenX) / Number(positionData.totalXAmount),
+      ).toBeCloseTo(1 - TRANSFER_FEE_BPS / 10_000, 4);
       await send(result);
 
       expect(await balanceOf(mint)).toBeGreaterThanOrEqual(balance);

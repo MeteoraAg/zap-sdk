@@ -905,12 +905,12 @@ describe("Zap in DAMM V2", () => {
     });
 
     it("quotes the pool with the transfer fee of a Token 2022 mint", async () => {
-      const quoteFrom = async (inputMint: Address) => {
+      const quote = async (inputMint: Address, outputMint: Address) => {
         const pool = await createDammV2Pool({
           svm,
           creator: admin,
           tokenAMint: inputMint,
-          tokenBMint,
+          tokenBMint: outputMint,
         });
         const { dammV2Quote } = await getJupAndDammV2Quotes({
           rpc: createSvmRpc(svm),
@@ -923,7 +923,7 @@ describe("Zap in DAMM V2", () => {
           jupSlippageBps: 100,
           config: { disableJupiter: true },
         });
-        return Number(dammV2Quote!.swapOutAmount);
+        return Number(dammV2Quote!.minSwapOutAmount);
       };
 
       const feeMint = await createTransferFeeToken(svm, admin, 1000);
@@ -935,9 +935,14 @@ describe("Zap in DAMM V2", () => {
         admin.address,
         TOKEN_2022_PROGRAM_ADDRESS,
       );
-      const withFee = await quoteFrom(feeMint);
-      const withoutFee = await quoteFrom(tokenAMint);
-      expect(withFee / withoutFee).toBeCloseTo(0.9, 2);
+      const withoutFee = await quote(tokenAMint, tokenBMint);
+      for (const [inputMint, outputMint] of [
+        [feeMint, tokenBMint],
+        [tokenAMint, feeMint],
+      ]) {
+        const withFee = await quote(inputMint, outputMint);
+        expect(withFee / withoutFee).toBeCloseTo(0.9, 2);
+      }
     });
   });
 

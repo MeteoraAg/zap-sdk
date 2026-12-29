@@ -1584,7 +1584,7 @@ export class Zap {
    * @param params.maxTransferAmountExtendPercentage - The percentage to extend the max transfer amount after the swap
    * @param params.maxActiveBinSlippage - The maximum active bin slippage
    * @param params.directSwapEstimate - The result from the direct swap estimate
-   * @param params.singleSided - Optional token of a deposit of one token, as the estimate returns it in its `context`
+   * @param params.singleSided - Optional `singleSided` from the `context` of the estimate
    * @returns The zap-in transaction parameters for a DLMM direct pool
    * @throws if input token mint does not match either tokenX or tokenY in the pool
    * @throws if fail to get jupiter quote or jupiter swap instruction
@@ -1759,7 +1759,7 @@ export class Zap {
    * @param params.swapSlippageBps - The swap slippage tolerance in basis points
    * @param params.maxTransferAmountExtendPercentage - The percentage to extend the max transfer amount after the swap
    * @param params.maxActiveBinSlippage - The maximum active bin slippage
-   * @param params.singleSided - Optional token of a deposit of one token, as the estimate returns it in its `context`
+   * @param params.singleSided - Optional `singleSided` from the `context` of the estimate
    * @returns The zap-in transaction parameters for a DLMM indirect pool
    * @throws if input token mint matches either tokenX or tokenY in the pool
    * @throws if fail to get jupiter quote or jupiter swap instruction
@@ -1956,7 +1956,7 @@ export class Zap {
    * @param params.binArrays - The bin arrays required for the position
    * @param params.binArrayBitmapExtension - The bin array bitmap extension account if it exists
    * @param params.isDirectRoute - Whether this is a direct route
-   * @param params.singleSided - Optional token of a deposit of one token, as the estimate returns it in its `context`
+   * @param params.singleSided - Optional `singleSided` from the `context` of the estimate
    * @returns The ordered instructions and the lookup tables they use
    */
   async buildZapInDlmmTransaction(

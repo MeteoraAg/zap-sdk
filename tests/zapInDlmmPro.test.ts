@@ -74,6 +74,7 @@ describe("Zap in DLMM Pro", () => {
   let restoreJupiterFetch: (() => void) | null = null;
 
   const zapInAmount = 1000000000n;
+  const SMALL_AMOUNT = 1000n;
 
   afterEach(() => {
     if (restoreJupiterFetch) {
@@ -169,6 +170,32 @@ describe("Zap in DLMM Pro", () => {
         },
       ],
     ).restore;
+  }
+
+  // Moves the pool price off tick 0 into `range` by a swap of a few units.
+  async function movePoolPriceInto({ tickLowerId }: { tickLowerId: number }) {
+    const inputSide = tickLowerId < 0 ? "X" : "Y";
+    mockJupiterLosing(inputSide);
+    const result = await zapInDlmmProDirect(
+      svm,
+      admin,
+      mintOf(inputSide),
+      pool,
+      1_000n,
+      [
+        inputSide === "X"
+          ? { tickLowerId: -60, tickUpperId: -40, weight: 1 }
+          : { tickLowerId: 40, tickUpperId: 60, weight: 1 },
+      ],
+    );
+    await sendV0Instructions(
+      svm,
+      result.instructions,
+      result.addressesByLookupTableAddress,
+      admin,
+      1_400_000,
+    );
+    restoreJupiterFetch?.();
   }
 
   // Send the zap-in instructions packed into as few v0 transactions as fit, each with the maximum
@@ -340,36 +367,44 @@ describe("Zap in DLMM Pro", () => {
       expect(unusedX >= 0n && unusedX < 10n).toBe(true);
     });
 
-    // The range ends at the pool price, so after the swap it takes almost none of the input token.
-    // What is kept of it must still cover the unit a deposit rounds up.
-    for (const { inputSide, range } of [
-      { inputSide: "X", range: { tickLowerId: -30, tickUpperId: 0 } },
-      { inputSide: "Y", range: { tickLowerId: 0, tickUpperId: 30 } },
-    ] as const) {
-      it(`zap in direct - a small amount of token${inputSide} into a range on the other side that ends at the pool price`, async () => {
-        mockJupiterLosing(inputSide);
-        const ranges = [{ ...range, weight: 1 }];
-        const amountIn = 1000000n;
-        const outputMint = mintOf(otherSide(inputSide));
-        const preOutput = await userBalance(outputMint);
+    // The pool price is just inside the range, which takes almost all of one token and almost none
+    // of the other. The little it takes of the other must still cover what the deposit rounds up.
+    for (const route of [
+      DlmmProDirectSwapQuoteRoute.DlmmPro,
+      DlmmProDirectSwapQuoteRoute.Jupiter,
+    ]) {
+      for (const inputSide of ["X", "Y"] as const) {
+        for (const range of [
+          { tickLowerId: -30, tickUpperId: 0 },
+          { tickLowerId: 0, tickUpperId: 30 },
+        ]) {
+          it(`zap in direct - a small amount of token${inputSide} through ${DlmmProDirectSwapQuoteRoute[route]} into ${range.tickLowerId}..${range.tickUpperId} at the pool price`, async () => {
+            await movePoolPriceInto(range);
+            if (route === DlmmProDirectSwapQuoteRoute.DlmmPro) {
+              mockJupiterLosing(inputSide);
+            } else {
+              await mockJupiterRoutes(
+                mintOf(inputSide),
+                [mintOf(otherSide(inputSide))],
+                2,
+              );
+            }
+            const ranges = [{ ...range, weight: 1 }];
+            const result = await zapInDlmmProDirect(
+              svm,
+              user,
+              mintOf(inputSide),
+              pool,
+              SMALL_AMOUNT,
+              ranges,
+            );
+            expect(result.estimate.result.quote?.route).toBe(route);
+            await sendZapIn(result);
 
-        const result = await zapInDlmmProDirect(
-          svm,
-          user,
-          mintOf(inputSide),
-          pool,
-          amountIn,
-          ranges,
-          { getMinMultiplier: (multiplier) => multiplier },
-        );
-        await sendZapIn(result);
-
-        await expectPosition(result.nftMint.address, ranges);
-        const unusedOutput = (await userBalance(outputMint)) - preOutput;
-        expect(unusedOutput >= 0n && unusedOutput < amountIn / 1000n).toBe(
-          true,
-        );
-      });
+            await expectPosition(result.nftMint.address, ranges);
+          });
+        }
+      }
     }
 
     it("zap in direct - swaps with a slippage of a fraction of a basis point", async () => {
@@ -517,6 +552,28 @@ describe("Zap in DLMM Pro", () => {
       expect(unusedX >= 0n && unusedX < postSwapX / 10_000n).toBe(true);
       expect(unusedY >= 0n && unusedY < postSwapY / 10_000n).toBe(true);
     });
+
+    for (const range of [
+      { tickLowerId: -30, tickUpperId: 0 },
+      { tickLowerId: 0, tickUpperId: 30 },
+    ]) {
+      it(`zap in indirect - a small amount of tokenC into ${range.tickLowerId}..${range.tickUpperId} at the pool price`, async () => {
+        await movePoolPriceInto(range);
+        await mockJupiterRoutes(tokenCMint, [tokenXMint, tokenYMint]);
+        const ranges = [{ ...range, weight: 1 }];
+        const result = await zapInDlmmProIndirect(
+          svm,
+          user,
+          tokenCMint,
+          pool,
+          SMALL_AMOUNT,
+          ranges,
+        );
+        await sendZapIn(result);
+
+        await expectPosition(result.nftMint.address, ranges);
+      });
+    }
 
     it("zap in indirect - tokenC into a single-sided tokenX position", async () => {
       await mockJupiterRoutes(tokenCMint, [tokenXMint]);

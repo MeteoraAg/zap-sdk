@@ -432,6 +432,7 @@ export interface EstimateDlmmDirectSwapParams {
   minDeltaId: number;
   maxDeltaId: number;
   strategy: StrategyType;
+  favorXInActiveId?: boolean;
   singleSided?: DlmmSingleSided;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.
@@ -476,7 +477,7 @@ export interface EstimateDlmmRebalanceSwapParams {
   maxDeltaId: number;
   swapSlippageBps: number;
   strategy: StrategyType;
-  singleSided?: DlmmSingleSided;
+  favorXInActiveId?: boolean;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.
    * The helper sends its slippage argument as `slippageBps`, and these parameters override it.
@@ -492,7 +493,6 @@ export interface DlmmDirectRebalanceEstimateContext {
   minDeltaId: number;
   maxDeltaId: number;
   strategy: StrategyType;
-  singleSided?: DlmmSingleSided;
 }
 
 export interface DlmmDirectRebalanceEstimate {
@@ -511,6 +511,7 @@ export interface EstimateDlmmIndirectSwapParams {
   minDeltaId: number;
   maxDeltaId: number;
   strategy: StrategyType;
+  favorXInActiveId?: boolean;
   singleSided?: DlmmSingleSided;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.

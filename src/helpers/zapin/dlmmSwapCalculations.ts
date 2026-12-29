@@ -55,15 +55,17 @@ interface EstimateDlmmDirectSwapCoreParams {
   config?: ZapConfig;
 }
 
-/** The one token that a range on one side of the pool price takes. The active bin takes token Y. */
+/** The one token that a range on one side of the pool price takes. */
 function getSingleSidedOfRange(
   minDeltaId: number,
   maxDeltaId: number,
+  favorXInActiveId: boolean,
 ): DlmmSingleSided | undefined {
-  if (maxDeltaId <= 0) {
+  const maxDeltaIdOfY = favorXInActiveId ? -1 : 0;
+  if (maxDeltaId <= maxDeltaIdOfY) {
     return DlmmSingleSided.Y;
   }
-  return minDeltaId > 0 ? DlmmSingleSided.X : undefined;
+  return minDeltaId > maxDeltaIdOfY ? DlmmSingleSided.X : undefined;
 }
 
 /** The bin arrays as the withdrawal of `withdrawnBins` leaves them. */
@@ -394,7 +396,8 @@ function binarySearchRefineDirectSwapAmount(
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
  * @param params.strategy - Strategy type for the position
- * @param params.singleSided - Optional token to swap all of the input to. Defaults to the one token the range takes when it lies on one side of the pool price. Pass `DlmmSingleSided.X` with `favorXInActiveId` for a range that starts at the active bin
+ * @param params.favorXInActiveId - Whether the zap in favors token X in the active bin. Default: false
+ * @param params.singleSided - Optional token to swap all of the input to. Defaults to the one token the range takes when it lies on one side of the pool price
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
  * @param params.config - Optional configuration for Jupiter API URL (default: https://api.jup.ag) and API key (default: empty string)
  * @returns IndirectSwapEstimate with swap details and post-swap token amounts
@@ -411,7 +414,8 @@ export async function estimateDlmmIndirectSwap({
   minDeltaId,
   maxDeltaId,
   strategy,
-  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId),
+  favorXInActiveId = false,
+  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId, favorXInActiveId),
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmIndirectSwapParams): Promise<DlmmIndirectSwapEstimate> {
@@ -974,7 +978,8 @@ async function estimateDlmmDirectSwapCore({
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
  * @param params.strategy - Strategy type for the position
- * @param params.singleSided - Optional token to swap all of the input to. Defaults to the one token the range takes when it lies on one side of the pool price. Pass `DlmmSingleSided.X` with `favorXInActiveId` for a range that starts at the active bin
+ * @param params.favorXInActiveId - Whether the zap in favors token X in the active bin. Default: false
+ * @param params.singleSided - Optional token to swap all of the input to. Defaults to the one token the range takes when it lies on one side of the pool price
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
  * @param params.config - Optional configuration for Jupiter API URL (default: https://api.jup.ag) and API key (default: empty string)
  * @returns DirectSwapEstimate with swap details and post-swap token amounts
@@ -990,7 +995,8 @@ export async function estimateDlmmDirectSwap({
   minDeltaId,
   maxDeltaId,
   strategy,
-  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId),
+  favorXInActiveId = false,
+  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId, favorXInActiveId),
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmDirectSwapParams): Promise<DlmmDirectSwapEstimate> {
@@ -1051,7 +1057,7 @@ export async function estimateDlmmDirectSwap({
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
  * @param params.strategy - Strategy type for the position
- * @param params.singleSided - Optional token to swap all of the other token to. Defaults to the one token the range takes when it lies on one side of the pool price. Pass `DlmmSingleSided.X` with `favorXInActiveId` for a range that starts at the active bin
+ * @param params.favorXInActiveId - Whether the rebalance favors token X in the active bin. Default: false
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
  * @param params.config - Optional configuration for Jupiter API URL (default: https://api.jup.ag) and API key (default: empty string)
  * @returns DirectSwapEstimate with swap details and post-swap token amounts
@@ -1066,7 +1072,7 @@ export async function estimateDlmmRebalanceSwap({
   minDeltaId,
   maxDeltaId,
   strategy,
-  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId),
+  favorXInActiveId = false,
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmRebalanceSwapParams): Promise<DlmmDirectRebalanceEstimate> {
@@ -1082,7 +1088,11 @@ export async function estimateDlmmRebalanceSwap({
     minDeltaId,
     maxDeltaId,
     strategy,
-    singleSided,
+    singleSided: getSingleSidedOfRange(
+      minDeltaId,
+      maxDeltaId,
+      favorXInActiveId,
+    ),
     withdrawnBins: userPosition.positionData.positionBinData,
     jupiterQuoteOptions,
     config,
@@ -1097,7 +1107,6 @@ export async function estimateDlmmRebalanceSwap({
       minDeltaId,
       maxDeltaId,
       strategy,
-      singleSided,
     },
   };
 }

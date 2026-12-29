@@ -50,7 +50,7 @@ All Jupiter functions accept an optional `config: ZapConfig`:
 - `jupiterApiUrl` (optional): The Jupiter API endpoint. Default: `"https://api.jup.ag"`
 - `jupiterApiKey` (optional): Your Jupiter API key. Default: `""` (empty string)
 - `jupiterApiVersion` (optional): `JupiterApiVersion.V2` (default) or `JupiterApiVersion.V1` (deprecated)
-- `disableJupiter` (optional): `true` leaves Jupiter out of the quotes, so every swap goes through the pool. Use it on a cluster Jupiter has no routes on, such as devnet
+- `disableJupiter` (optional): `true` leaves Jupiter out of the quotes, for a cluster it has no routes on, such as devnet. A zap in from a token of the pool then swaps through the pool, and one from any other token is not possible
 
 **Note**: While the API key parameter is optional in the function signature, Jupiter requires an API key for all requests. Using the default empty string may result in API errors.
 

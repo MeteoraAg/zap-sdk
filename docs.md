@@ -34,7 +34,7 @@ The methods are `buildZapInDammV2Transaction`, `buildZapInDlmmTransaction`, `bui
 `instructions` is in execution order:
 
 - Zap in (DAMM v2, DLMM and DLMM Pro): token account setup and SOL wrapping, then the creation of missing bin arrays for DLMM and of a missing bitmap extension for DLMM and DLMM Pro, then the swaps, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
-- `rebalanceDlmmPosition`: token account setup, then bin array initialization, then the position rebalance, then the swap, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
+- `rebalanceDlmmPosition`: token account setup, then the creation of missing bin arrays and of a missing bitmap extension, then the position rebalance, then the swap, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
 - Zap out: token account setup, then the zap-out instruction, then SOL unwrapping.
 - `openDlmmProCrossedLimitOrder`: token account setup and SOL wrapping, then the creation of a missing bitmap extension, then the crossed limit order instruction, then SOL unwrapping.
 

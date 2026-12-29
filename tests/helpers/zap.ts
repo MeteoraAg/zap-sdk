@@ -329,6 +329,7 @@ export type ZapInDlmmOptions = {
   binDelta?: number;
   // Takes the place of the range `binDelta` gives.
   range?: { minDeltaId: number; maxDeltaId: number };
+  favorXInActiveId?: boolean;
   singleSided?: DlmmSingleSided;
   maxActiveBinSlippage?: number;
 };
@@ -343,7 +344,7 @@ function getZapInDlmmRange(options: ZapInDlmmOptions): {
   if (options.range) {
     return {
       ...options.range,
-      favorXInActiveId: options.singleSided === DlmmSingleSided.X,
+      favorXInActiveId: options.favorXInActiveId ?? false,
     };
   }
   switch (options.singleSided) {
@@ -392,6 +393,7 @@ export async function zapInDlmmDirect(
     maxDeltaId,
     strategy: StrategyType.Spot,
     jupiterQuoteOptions: { maxAccounts: 50 },
+    favorXInActiveId,
     singleSided: options.singleSided,
     config,
   });
@@ -446,6 +448,7 @@ export async function zapInDlmmIndirect(
     maxDeltaId,
     strategy: StrategyType.Spot,
     jupiterQuoteOptions: { maxAccounts: 50 },
+    favorXInActiveId,
     singleSided: options.singleSided,
     config,
   });
@@ -478,7 +481,7 @@ export async function rebalanceDlmmPosition(
   range: {
     minDeltaId: number;
     maxDeltaId: number;
-    singleSided?: DlmmSingleSided;
+    favorXInActiveId?: boolean;
   } = { minDeltaId: -34, maxDeltaId: 34 },
   config: ZapConfig = {},
 ): Promise<
@@ -502,7 +505,7 @@ export async function rebalanceDlmmPosition(
   const result = await zap.rebalanceDlmmPosition({
     user,
     liquiditySlippageBps: 50,
-    favorXInActiveId: range.singleSided === DlmmSingleSided.X,
+    favorXInActiveId: range.favorXInActiveId ?? false,
     directSwapEstimate: estimate.result,
     ...estimate.context,
   });

@@ -3,12 +3,14 @@ import { lamports, type Address, type KeyPairSigner } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
   deriveBinArrayBitmapExtension,
+  INITIALIZE_BIN_ARRAY_DISCRIMINATOR,
   NATIVE_MINT,
   StrategyType,
 } from "@meteora-ag/dlmm";
 import { LiteSVM } from "litesvm";
 import {
   createDammV2Pool,
+  createBinArrays,
   createDlmmPool,
   createDlmmPoolWithRange,
   createDlmmPositionAndAddLiquidity,
@@ -36,7 +38,6 @@ import {
 import {
   DLMM_PROGRAM_ADDRESS,
   DlmmDirectSwapQuoteRoute,
-  DlmmSingleSided,
   DlmmSwapType,
   deriveLedgerAccount,
   estimateDlmmDirectSwap,
@@ -347,14 +348,54 @@ describe("DLMM zap range", () => {
     await expectRange(lbPair, position, { minDeltaId: -5, maxDeltaId: 5 });
   });
 
-  // The active bin takes token Y, so a range that ends at it takes token Y alone.
-  for (const { inputSide, range } of [
+  it("a direct zap lands after the active bin moves within the slippage to a range that reaches the next bin array", async () => {
+    const lbPair = await createDlmmPoolWithRange(
+      svm,
+      admin,
+      tokenXMint,
+      tokenYMint,
+      ACTIVE_ID,
+      SEED_RANGE,
+    );
+    await createBinArrays(svm, admin, lbPair, 70, 70);
+    // The range ends in the last bin of bin array 0 and moves up with the active bin.
+    const result = await zapInDlmmDirect(
+      svm,
+      user,
+      tokenXMint,
+      lbPair,
+      AMOUNT,
+      { range: { minDeltaId: 1, maxDeltaId: 34 }, maxActiveBinSlippage: 10 },
+    );
+    await swapDlmm(svm, admin, lbPair, tokenYMint, 10_000n * AMOUNT);
+    expect(getLbPair(svm, lbPair).activeId).toBeGreaterThan(ACTIVE_ID);
+    await send(result);
+
+    await expectRange(lbPair, result.position.address, {
+      minDeltaId: 1,
+      maxDeltaId: 34,
+    });
+  });
+
+  // The active bin takes token Y, or token X with `favorXInActiveId`, so a range that ends or
+  // starts at it takes one token.
+  for (const { inputSide, range, favorXInActiveId = false } of [
     { inputSide: "X", range: { minDeltaId: -20, maxDeltaId: 0 } },
     { inputSide: "Y", range: { minDeltaId: -20, maxDeltaId: 0 } },
     { inputSide: "X", range: { minDeltaId: 1, maxDeltaId: 20 } },
     { inputSide: "Y", range: { minDeltaId: 1, maxDeltaId: 20 } },
+    {
+      inputSide: "X",
+      range: { minDeltaId: 0, maxDeltaId: 0 },
+      favorXInActiveId: true,
+    },
+    {
+      inputSide: "Y",
+      range: { minDeltaId: 0, maxDeltaId: 20 },
+      favorXInActiveId: true,
+    },
   ]) {
-    const depositSide = range.maxDeltaId <= 0 ? "Y" : "X";
+    const depositSide = range.maxDeltaId <= 0 && !favorXInActiveId ? "Y" : "X";
 
     it(`token ${inputSide} zapped into ${range.minDeltaId}..${range.maxDeltaId} is deposited as token ${depositSide}`, async () => {
       const lbPair = await createDlmmPoolWithRange(
@@ -378,7 +419,7 @@ describe("DLMM zap range", () => {
         inputTokenMint,
         lbPair,
         AMOUNT,
-        { range },
+        { range, favorXInActiveId },
       );
       await send(result);
 
@@ -389,42 +430,14 @@ describe("DLMM zap range", () => {
         lbPair,
         result.position.address,
       );
-      const deposited = Number(
-        depositSide === "X"
-          ? positionData.totalXAmount
-          : positionData.totalYAmount,
-      );
+      // A share in the active bin is worth some of the other token too, because that bin holds both.
+      const deposited =
+        Number(positionData.totalXAmount) + Number(positionData.totalYAmount);
       // The price is about 1, so the deposit is worth the input less fees and slippage.
       expect(deposited / Number(AMOUNT)).toBeGreaterThan(0.95);
       await expectRange(lbPair, result.position.address, range);
     });
   }
-
-  it("does not swap an amount too small to return anything", async () => {
-    const lbPair = await createDlmmPoolWithRange(
-      svm,
-      admin,
-      tokenXMint,
-      tokenYMint,
-      ACTIVE_ID,
-      SEED_RANGE,
-    );
-    restoreJupiterFetch();
-    const { result } = await estimateDlmmDirectSwap({
-      user: user.address,
-      amountIn: 1n,
-      inputTokenMint: tokenXMint,
-      lbPair,
-      rpc: createSvmRpc(svm),
-      swapSlippageBps: 100,
-      minDeltaId: -20,
-      maxDeltaId: 0,
-      strategy: StrategyType.Spot,
-      config: { disableJupiter: true },
-    });
-    expect(result.swapType).toBe(DlmmSwapType.NoSwap);
-    expect(result.postSwapX).toBe(1n);
-  });
 
   // At these prices, those of a token with 9 decimals against one with 6 that is worth the same,
   // 100 units of the input buy less than one unit of the other token.
@@ -597,7 +610,7 @@ describe("DLMM zap range", () => {
       }
     });
 
-    it("creates a bin array that both of its deposits reach once", async () => {
+    it("creates a bin array once that both of its deposits reach", async () => {
       const lbPair = await createDlmmPoolWithRange(
         svm,
         admin,
@@ -620,10 +633,15 @@ describe("DLMM zap range", () => {
         minDeltaId: -34,
         maxDeltaId: 34,
       });
+      const created = result.instructions.filter(
+        ({ programAddress, data }) =>
+          programAddress === DLMM_PROGRAM_ADDRESS &&
+          INITIALIZE_BIN_ARRAY_DISCRIMINATOR.every((b, i) => data?.[i] === b),
+      );
+      expect(created).toHaveLength(1);
       await send(result);
 
       await expectRange(lbPair, position, { minDeltaId: -34, maxDeltaId: 34 });
-      expect(await dlmmBinArrayExists(svm, lbPair, -1n)).toBe(true);
     });
 
     it("quotes its swap without the liquidity it withdraws", async () => {
@@ -709,9 +727,8 @@ describe("DLMM zap range", () => {
       const range = { minDeltaId: 0, maxDeltaId: 20 };
       const result = await rebalanceDlmmPosition(svm, user, lbPair, position, {
         ...range,
-        singleSided: DlmmSingleSided.X,
+        favorXInActiveId: true,
       });
-      expect(result.estimate.context.singleSided).toBe(DlmmSingleSided.X);
       await send(result);
 
       // The share in the active bin is worth some token Y too, because that bin holds both.

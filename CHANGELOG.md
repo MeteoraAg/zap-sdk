@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Added `disableJupiter` to `ZapConfig`. It leaves Jupiter out of the quotes, for a cluster it has no routes on, such as devnet.
 - Exported `getJupAndDammV2Quotes`, which gets the two quotes `getZapInDammV2DirectPoolParams` takes.
 - Added the helpers `getDlmmZapInBinArrays`, `getDlmmActiveIdAfterSwap` and `getDlmmProBitmapExtension`.
-- Added the optional `singleSided` to `estimateDlmmRebalanceSwap`. With `favorXInActiveId`, pass `DlmmSingleSided.X` for a range that starts at the active bin, so the rebalance swaps all of token Y. About half of it was left in the wallet before.
+- Added the optional `favorXInActiveId` to `estimateDlmmDirectSwap`, `estimateDlmmIndirectSwap` and `estimateDlmmRebalanceSwap`. Pass the value the zap in or rebalance gets, so that a range that starts at the active bin takes token X alone. About half of the input was left in the wallet before.
 
 ### Fixed
 
@@ -35,13 +35,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - When a DLMM zap in or rebalance swaps through the pool itself, `maxActiveBinSlippage` counts from the bin the swap ends in. The bins the swap crossed counted as slippage before.
 - A DLMM zap in or rebalance that swaps SOL through the pool wraps it once. It wrapped the swapped amount a second time before, which needed that much more SOL in the wallet.
 - A DLMM zap in or rebalance to a range that takes one token, such as one that ends at the active bin, swaps all of the other token to it. It swapped the wrong amount before and deposited almost nothing unless the caller set `singleSided`. The estimates now set it from the range when the caller leaves it out.
-- A DLMM zap in of an amount too small to swap makes no swap and leaves in the wallet what the range does not take. For a range that takes only the other token, it deposited that token from the wallet's own balance before, and for a range that takes both it failed.
+- A DLMM zap in of an amount too small to swap makes no swap and leaves in the wallet what the range does not take. The zap in failed before.
 - The DLMM estimates split an amount of a few thousand units or less in the right proportion.
 - `estimateDlmmRebalanceSwap` quotes the pool without the liquidity that the rebalance withdraws before it swaps.
 - `estimateDlmmRebalanceSwap` and `rebalanceDlmmPosition` count the transfer fee of a Token 2022 mint in what the rebalance withdraws. They swapped more than that before, which used the wallet's own tokens or failed.
 - `rebalanceDlmmPosition` unwraps a reward paid in SOL when neither token of the pool is SOL.
 - A DLMM Pro zap in and `openDlmmProCrossedLimitOrder` create the pool's bitmap extension when a range, a leftover range or the tick of the order needs it and it does not exist yet. The transaction failed before.
-- A DLMM Pro zap in of a small amount no longer fails with `ZeroLiquidity` when the range takes the other token and ends at the pool price.
+- A DLMM Pro zap in no longer fails with `ZeroLiquidity` when the pool price is so close to the end of a range that the range takes almost none of one token. This happened mostly with small amounts.
 - `getZapInDlmmProDirectParams` takes a fraction of a basis point in `swapSlippageBps`, like the other zap ins. It threw before.
 - `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` find the position NFT in the user's associated token account when it was transferred there. The zap in failed before. A caller that sets `positionNftAccount` on the params for this can stop doing so.
 - `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` work for a pool without liquidity when Jupiter quotes the swaps. They threw before.
