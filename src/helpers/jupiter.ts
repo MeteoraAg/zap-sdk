@@ -157,7 +157,7 @@ async function fetchJupiterBuildV2(
  * - v1: `GET /swap/v1/quote`, returns the quote only.
  * - v2: `GET /swap/v2/build`, returns the quote together with the swap instructions built for `params.user`
  *   (a `JupiterBuildResponse`), so no second request is needed for the swap.
- * Returns null when the request fails.
+ * Returns null when the request fails or `config.disableJupiter` is set.
  *
  * `params.queryParams` is forwarded to Jupiter as-is, and Jupiter uses its own default for every
  * parameter not given. A low `maxAccounts` can give a much thinner route than a Jupiter UI quote.
@@ -170,6 +170,9 @@ export async function getJupiterQuote(
   params: GetJupiterQuoteParams,
   config?: ZapConfig,
 ): Promise<JupiterQuoteResponse | null> {
+  if (config?.disableJupiter) {
+    return null;
+  }
   const { version } = resolveJupiterConfig(config);
   if (version === JupiterApiVersion.V1) {
     return fetchJupiterQuoteV1(params, config);

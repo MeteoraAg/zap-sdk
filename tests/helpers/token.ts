@@ -19,6 +19,7 @@ import {
   getTokenSize,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
+  type ExtensionArgs,
 } from "@solana-program/token-2022";
 import { NATIVE_MINT } from "@meteora-ag/dlmm";
 import { LiteSVM } from "litesvm";
@@ -34,6 +35,7 @@ export async function createToken(
   payer: KeyPairSigner,
   mintAuthority: Address,
   freezeAuthority: Address | null,
+  decimals: number = TOKEN_DECIMALS,
 ): Promise<Address> {
   const mintKeypair = await generateKeyPairSigner();
   const space = BigInt(getMintSize());
@@ -49,7 +51,7 @@ export async function createToken(
   const initializeMintIx = getInitializeMint2Instruction(
     {
       mint: mintKeypair.address,
-      decimals: TOKEN_DECIMALS,
+      decimals,
       mintAuthority,
       freezeAuthority,
     },
@@ -62,18 +64,46 @@ export async function createToken(
 }
 
 // A Token 2022 mint whose transfers call `hookProgram`.
-export async function createTransferHookToken(
+export const createTransferHookToken = (
   svm: LiteSVM,
   mintAuthority: KeyPairSigner,
   hookProgram: Address,
-): Promise<Address> {
-  const mint = await generateKeyPairSigner();
-  const extensions = [
+) =>
+  createToken2022(svm, mintAuthority, [
     extension("TransferHook", {
       authority: mintAuthority.address,
       programId: hookProgram,
     }),
-  ];
+  ]);
+
+// A Token 2022 mint whose transfers withhold `feeBps`.
+export function createTransferFeeToken(
+  svm: LiteSVM,
+  mintAuthority: KeyPairSigner,
+  feeBps: number,
+) {
+  const fee = {
+    epoch: 0n,
+    maximumFee: 2n ** 64n - 1n,
+    transferFeeBasisPoints: feeBps,
+  };
+  return createToken2022(svm, mintAuthority, [
+    extension("TransferFeeConfig", {
+      transferFeeConfigAuthority: mintAuthority.address,
+      withdrawWithheldAuthority: mintAuthority.address,
+      withheldAmount: 0n,
+      olderTransferFee: fee,
+      newerTransferFee: fee,
+    }),
+  ]);
+}
+
+async function createToken2022(
+  svm: LiteSVM,
+  mintAuthority: KeyPairSigner,
+  extensions: ExtensionArgs[],
+): Promise<Address> {
+  const mint = await generateKeyPairSigner();
   const space = BigInt(getMintSize(extensions));
 
   await signAndSendTransaction(

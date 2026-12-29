@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import Decimal from "decimal.js";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import { LiteSVM } from "litesvm";
 import {
   CollectFeeMode,
@@ -10,6 +11,7 @@ import {
 } from "@meteora-ag/cp-amm-sdk";
 
 import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { getJupAndDammV2Quotes, ZapInDammV2PoolSwapRoute } from "../src";
 import { Zap } from "../src/zap";
 import { type Address, type KeyPairSigner, lamports } from "@solana/kit";
 import { NATIVE_MINT } from "@meteora-ag/dlmm";
@@ -20,6 +22,7 @@ import {
   sendV0Instructions,
   createSvmRpc,
   createToken,
+  createTransferFeeToken,
   createNativeMint,
   wrapSol,
   mintToken,
@@ -768,6 +771,92 @@ describe("Zap in DAMM V2", () => {
 
   // Token A alone goes into a pool that holds both tokens, so the zap in swaps part of it through
   // the pool. The pool is small enough for that swap to move its price.
+  describe("zap in quotes", () => {
+    it("estimates the pool swap of tokens with different decimals", async () => {
+      const usdMint = await createToken(svm, admin, admin.address, null, 6);
+      await mintToken(svm, admin, usdMint, admin, admin.address);
+      const pool = await createDammV2Pool({
+        svm,
+        creator: admin,
+        tokenAMint,
+        tokenBMint: usdMint,
+        sqrtPrice: SQRT_PRICE_50A_50B,
+      });
+      const rpc = createSvmRpc(svm);
+      const quotes = await getJupAndDammV2Quotes({
+        rpc,
+        user: user.address,
+        inputTokenMint: tokenAMint,
+        poolState: getDammV2Pool(svm, pool),
+        tokenADecimal: 9,
+        tokenBDecimal: 6,
+        dammV2SlippageBps: 100,
+        jupSlippageBps: 100,
+        config: { disableJupiter: true },
+      });
+      expect(quotes.jupiterQuote).toBeNull();
+
+      const amountIn = 1_000_000n;
+      const { swapInEstimate } = await new Zap(
+        rpc,
+      ).getZapInDammV2DirectPoolParams({
+        user,
+        inputTokenMint: tokenAMint,
+        amountIn,
+        pool,
+        positionNftMint: (await createPosition(svm, user, pool))
+          .positionNftMint,
+        maxSqrtPriceChangeBps: 1000,
+        maxTransferAmountExtendPercentage: 0,
+        slippageBps: 100,
+        ...quotes,
+      });
+
+      // The pool holds as much of one token as of the other, so about half is swapped.
+      expect(swapInEstimate.route).toBe(ZapInDammV2PoolSwapRoute.DammV2);
+      expect(Number(swapInEstimate.inAmount) / Number(amountIn)).toBeCloseTo(
+        0.5,
+        1,
+      );
+    });
+
+    it("quotes the pool with the transfer fee of a Token 2022 mint", async () => {
+      const quoteFrom = async (inputMint: Address) => {
+        const pool = await createDammV2Pool({
+          svm,
+          creator: admin,
+          tokenAMint: inputMint,
+          tokenBMint,
+        });
+        const { dammV2Quote } = await getJupAndDammV2Quotes({
+          rpc: createSvmRpc(svm),
+          user: user.address,
+          inputTokenMint: inputMint,
+          poolState: getDammV2Pool(svm, pool),
+          tokenADecimal: 9,
+          tokenBDecimal: 9,
+          dammV2SlippageBps: 100,
+          jupSlippageBps: 100,
+          config: { disableJupiter: true },
+        });
+        return Number(dammV2Quote!.swapOutAmount);
+      };
+
+      const feeMint = await createTransferFeeToken(svm, admin, 1000);
+      await mintToken(
+        svm,
+        admin,
+        feeMint,
+        admin,
+        admin.address,
+        TOKEN_2022_PROGRAM_ADDRESS,
+      );
+      const withFee = await quoteFrom(feeMint);
+      const withoutFee = await quoteFrom(tokenAMint);
+      expect(withFee / withoutFee).toBeCloseTo(0.9, 2);
+    });
+  });
+
   describe("zap in bounds", () => {
     const zapInAmount = 1000000000n;
     let pool: Address;

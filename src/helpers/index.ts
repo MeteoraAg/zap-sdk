@@ -20,5 +20,6 @@ export {
 export * from "./dlmm";
 export * from "./dlmmPro";
 export * from "./token2022";
+export { getJupAndDammV2Quotes } from "./zapin/dammV2";
 export * from "./zapin/dlmmSwapCalculations";
 export * from "./zapin/dlmmProSwapCalculations";

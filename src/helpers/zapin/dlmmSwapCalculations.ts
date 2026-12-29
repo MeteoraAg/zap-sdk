@@ -2,6 +2,8 @@ import type { Address } from "@solana/kit";
 import DLMM, {
   BinArrayAccount,
   BinLiquidity,
+  getBinArrayLowerUpperBinId,
+  PositionBinData,
   StrategyType,
   toAmountsBothSideByStrategy,
 } from "@meteora-ag/dlmm";
@@ -47,8 +49,43 @@ interface EstimateDlmmDirectSwapCoreParams {
   maxDeltaId: number;
   strategy: StrategyType;
   singleSided?: DlmmSingleSided;
+  /** Bins of the position whose liquidity is withdrawn before the swap. */
+  withdrawnBins?: PositionBinData[];
   jupiterQuoteOptions?: JupiterQueryParams;
   config?: ZapConfig;
+}
+
+/** The one token that a range on one side of the pool price takes. The active bin takes token Y. */
+function getSingleSidedOfRange(
+  minDeltaId: number,
+  maxDeltaId: number,
+): DlmmSingleSided | undefined {
+  if (maxDeltaId <= 0) {
+    return DlmmSingleSided.Y;
+  }
+  return minDeltaId > 0 ? DlmmSingleSided.X : undefined;
+}
+
+/** The bin arrays as the withdrawal of `withdrawnBins` leaves them. */
+function withdrawFromBinArrays(
+  binArrays: BinArrayAccount[],
+  withdrawnBins: PositionBinData[],
+): BinArrayAccount[] {
+  const withdrawn = new Map(withdrawnBins.map((bin) => [bin.binId, bin]));
+  return binArrays.map(({ publicKey, account }) => {
+    const [lowerBinId] = getBinArrayLowerUpperBinId(account.index);
+    const bins = account.bins.map((bin, i) => {
+      const position = withdrawn.get(lowerBinId + i);
+      return position
+        ? {
+            ...bin,
+            amountX: bin.amountX - BigInt(position.positionXAmount),
+            amountY: bin.amountY - BigInt(position.positionYAmount),
+          }
+        : bin;
+    });
+    return { publicKey, account: { ...account, bins } };
+  });
 }
 
 function getBinAmountDistribution(
@@ -357,7 +394,7 @@ function binarySearchRefineDirectSwapAmount(
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
  * @param params.strategy - Strategy type for the position
- * @param params.singleSided - Optional single-sided deposit mode (X or Y only) - default is non-single-sided
+ * @param params.singleSided - Optional token to swap all of the input to. Defaults to the one token the range takes when it lies on one side of the pool price
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
  * @param params.config - Optional configuration for Jupiter API URL (default: https://api.jup.ag) and API key (default: empty string)
  * @returns IndirectSwapEstimate with swap details and post-swap token amounts
@@ -374,7 +411,7 @@ export async function estimateDlmmIndirectSwap({
   minDeltaId,
   maxDeltaId,
   strategy,
-  singleSided,
+  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId),
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmIndirectSwapParams): Promise<DlmmIndirectSwapEstimate> {
@@ -670,89 +707,64 @@ async function estimateDlmmDirectSwapCore({
   maxDeltaId,
   strategy,
   singleSided,
+  withdrawnBins = [],
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmDirectSwapCoreParams): Promise<DlmmDirectEstimateResult> {
   if (singleSided !== undefined) {
-    // swap all input to target token
-    const singleSidedX = singleSided === DlmmSingleSided.X;
-    if (singleSidedX && tokenYAmount > 0n) {
-      const swapForY = false;
-      const binArrayForSwap = await dlmm.getBinArrayForSwap(
-        false,
-        SWAP_BIN_ARRAY_COUNT,
-      );
-      const quote = await getBestSwapQuoteJupiterDlmm(
-        dlmm,
-        user,
-        dlmm.lbPair.tokenYMint,
-        dlmm.lbPair.tokenXMint,
-        tokenYAmount,
-        swapSlippageBps,
-        swapForY,
-        binArrayForSwap,
-        config,
-        jupiterQuoteOptions,
-      );
-
-      if (!quote) {
-        throw new Error(
-          "Failed to get swap quote for single-sided direct swap from Y to X",
-        );
-      }
-
-      return {
-        swapType: DlmmSwapType.YToX,
-        swapAmount: tokenYAmount,
-        expectedOutput: quote.outAmount,
-        postSwapX: tokenXAmount + quote.outAmount,
-        postSwapY: 0n,
-        quote,
-      };
-    } else if (!singleSidedX && tokenXAmount > 0n) {
-      const swapForY = true; // X to Y swap
-      const binArrayForSwap = await dlmm.getBinArrayForSwap(
-        swapForY,
-        SWAP_BIN_ARRAY_COUNT,
-      );
-      const quote = await getBestSwapQuoteJupiterDlmm(
-        dlmm,
-        user,
-        dlmm.lbPair.tokenXMint,
-        dlmm.lbPair.tokenYMint,
-        tokenXAmount,
-        swapSlippageBps,
-        swapForY,
-        binArrayForSwap,
-        config,
-        jupiterQuoteOptions,
-      );
-
-      if (!quote) {
-        throw new Error(
-          "Failed to get swap quote for single-sided direct swap from X to Y",
-        );
-      }
-
-      return {
-        swapType: DlmmSwapType.XToY,
-        swapAmount: tokenXAmount,
-        expectedOutput: quote.outAmount,
-        postSwapX: 0n,
-        postSwapY: tokenYAmount + quote.outAmount,
-        quote,
-      };
-    } else {
-      // No swap needed, already have the correct token
-      return {
-        swapType: DlmmSwapType.NoSwap,
-        swapAmount: 0n,
-        expectedOutput: 0n,
-        postSwapX: tokenXAmount,
-        postSwapY: tokenYAmount,
-        quote: null,
-      };
+    // swap all of the other token to the target token
+    const swapForY = singleSided === DlmmSingleSided.Y;
+    const swapAmount = swapForY ? tokenXAmount : tokenYAmount;
+    const noSwap: DlmmDirectEstimateResult = {
+      swapType: DlmmSwapType.NoSwap,
+      swapAmount: 0n,
+      expectedOutput: 0n,
+      postSwapX: tokenXAmount,
+      postSwapY: tokenYAmount,
+      quote: null,
+    };
+    if (swapAmount === 0n) {
+      return noSwap;
     }
+
+    const { tokenXMint, tokenYMint } = dlmm.lbPair;
+    const binArrayForSwap = withdrawFromBinArrays(
+      await dlmm.getBinArrayForSwap(swapForY, SWAP_BIN_ARRAY_COUNT),
+      withdrawnBins,
+    );
+    const quote = await getBestSwapQuoteJupiterDlmm(
+      dlmm,
+      user,
+      swapForY ? tokenXMint : tokenYMint,
+      swapForY ? tokenYMint : tokenXMint,
+      swapAmount,
+      swapSlippageBps,
+      swapForY,
+      binArrayForSwap,
+      config,
+      jupiterQuoteOptions,
+    );
+
+    if (!quote) {
+      throw new Error(
+        `Failed to get swap quote for single-sided direct swap from ${
+          swapForY ? "X to Y" : "Y to X"
+        }`,
+      );
+    }
+    // The program rejects a swap of an amount too small to return anything
+    if (quote.outAmount === 0n) {
+      return noSwap;
+    }
+
+    return {
+      swapType: swapForY ? DlmmSwapType.XToY : DlmmSwapType.YToX,
+      swapAmount,
+      expectedOutput: quote.outAmount,
+      postSwapX: swapForY ? 0n : tokenXAmount + quote.outAmount,
+      postSwapY: swapForY ? tokenYAmount + quote.outAmount : 0n,
+      quote,
+    };
   }
 
   // Original balanced swap logic below
@@ -830,9 +842,9 @@ async function estimateDlmmDirectSwapCore({
   }
 
   const swapForY = swapType === DlmmSwapType.XToY;
-  const binArrayForSwap = await dlmm.getBinArrayForSwap(
-    swapForY,
-    SWAP_BIN_ARRAY_COUNT,
+  const binArrayForSwap = withdrawFromBinArrays(
+    await dlmm.getBinArrayForSwap(swapForY, SWAP_BIN_ARRAY_COUNT),
+    withdrawnBins,
   );
   const initialQuote = await getBestSwapQuoteJupiterDlmm(
     dlmm,
@@ -971,7 +983,7 @@ async function estimateDlmmDirectSwapCore({
  * @param params.minDeltaId - Minimum bin delta from active bin
  * @param params.maxDeltaId - Maximum bin delta from active bin
  * @param params.strategy - Strategy type for the position
- * @param params.singleSided - Optional single-sided deposit mode (X or Y only) - default is non-single-sided
+ * @param params.singleSided - Optional token to swap all of the input to. Defaults to the one token the range takes when it lies on one side of the pool price
  * @param params.jupiterQuoteOptions - Optional Jupiter query parameters, see `GetJupiterQuoteParams.queryParams`
  * @param params.config - Optional configuration for Jupiter API URL (default: https://api.jup.ag) and API key (default: empty string)
  * @returns DirectSwapEstimate with swap details and post-swap token amounts
@@ -987,7 +999,7 @@ export async function estimateDlmmDirectSwap({
   minDeltaId,
   maxDeltaId,
   strategy,
-  singleSided,
+  singleSided = getSingleSidedOfRange(minDeltaId, maxDeltaId),
   jupiterQuoteOptions,
   config,
 }: EstimateDlmmDirectSwapParams): Promise<DlmmDirectSwapEstimate> {
@@ -1037,7 +1049,8 @@ export async function estimateDlmmDirectSwap({
  * Calculate optimal swap amount for rebalancing existing positions (both tokens)
  *
  * Balances existing tokenX and tokenY amounts to achieve equal value by swapping
- * excess of one token to the other using either the DLMM pool or Jupiter
+ * excess of one token to the other using either the DLMM pool or Jupiter.
+ * Swaps all of the other token when the new range takes one token
  *
  * @param params - Parameters for estimating rebalance swap
  * @param params.lbPair - The LB pair address
@@ -1076,7 +1089,8 @@ export async function estimateDlmmRebalanceSwap({
     minDeltaId,
     maxDeltaId,
     strategy,
-    singleSided: undefined, // rebalance does not use single-sided deposits
+    singleSided: getSingleSidedOfRange(minDeltaId, maxDeltaId),
+    withdrawnBins: userPosition.positionData.positionBinData,
     jupiterQuoteOptions,
     config,
   });

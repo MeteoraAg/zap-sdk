@@ -33,7 +33,7 @@ The methods are `buildZapInDammV2Transaction`, `buildZapInDlmmTransaction`, `bui
 
 `instructions` is in execution order:
 
-- Zap in (DAMM v2, DLMM and DLMM Pro): token account setup and SOL wrapping, then the swaps, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
+- Zap in (DAMM v2, DLMM and DLMM Pro): token account setup and SOL wrapping, then for DLMM the creation of missing bin arrays, then the swaps, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
 - `rebalanceDlmmPosition`: token account setup, then bin array initialization, then the position rebalance, then the swap, then the ledger instructions, then the zap-in instruction, then closing the ledger and unwrapping SOL.
 - Zap out: token account setup, then the zap-out instruction, then SOL unwrapping.
 - `openDlmmProCrossedLimitOrder`: token account setup and SOL wrapping, then the crossed limit order instruction, then SOL unwrapping.
@@ -574,12 +574,13 @@ type ZapConfig = {
   jupiterApiUrl?: string; // Default: "https://api.jup.ag"
   jupiterApiKey?: string; // Default: ""
   jupiterApiVersion?: JupiterApiVersion; // Default: JupiterApiVersion.V2
+  disableJupiter?: boolean; // Default: false. true leaves Jupiter out of the quotes
 };
 ```
 
 #### Returns
 
-A Jupiter quote response, or `null` when the request fails.
+A Jupiter quote response, or `null` when the request fails or `disableJupiter` is set.
 
 - v2 (default): the `GET /swap/v2/build` response (`JupiterBuildResponse`), which contains the quote fields and the swap instructions built for `user`.
 - v1: the `GET /swap/v1/quote` response. (deprecated)

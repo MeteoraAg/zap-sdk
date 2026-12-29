@@ -373,6 +373,48 @@ export async function createSeededDlmmPool(
   return lbPair;
 }
 
+// Creates a pool whose only bin arrays are the ones of `seedRange`, which `admin` fills.
+export async function createDlmmPoolWithRange(
+  svm: LiteSVM,
+  admin: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+  activeId: number,
+  seedRange: { lowerBinId: number; upperBinId: number },
+  seedAmount: bigint = DLMM_SEED_LIQUIDITY_AMOUNT,
+): Promise<Address> {
+  const lbPair = await createDlmmPool({
+    svm,
+    creator: admin,
+    tokenXMint,
+    tokenYMint,
+    activeId,
+  });
+  svm.warpToSlot(svm.getClock().slot + 1n);
+  await createDlmmPositionAndAddLiquidity(
+    svm,
+    admin,
+    lbPair,
+    seedAmount,
+    seedAmount,
+    seedRange,
+  );
+  return lbPair;
+}
+
+export async function dlmmBinArrayExists(
+  svm: LiteSVM,
+  lbPair: Address,
+  index: bigint,
+): Promise<boolean> {
+  const [binArray] = await deriveBinArray(
+    lbPair,
+    index,
+    LB_CLMM_PROGRAM_ADDRESS,
+  );
+  return svm.getAccount(binArray).exists;
+}
+
 export async function getDlmmPosition(
   svm: LiteSVM,
   lbPair: Address,

@@ -4,6 +4,8 @@ import {
   type AccountMeta,
   type AccountSignerMeta,
   type Address,
+  type Instruction,
+  type InstructionWithAccounts,
   type ReadonlyUint8Array,
   type TransactionSigner,
 } from "@solana/kit";
@@ -13,7 +15,11 @@ import DLMM, {
   deriveBinArrayBitmapExtension,
   deriveEventAuthority,
   deriveOracle,
+  fetchBinArrayExistence,
   fetchMaybeBinArrayBitmapExtension,
+  getBinArrayIndexesCoverage,
+  getInitializeBinArrayBitmapExtensionInstruction,
+  getInitializeBinArrayInstruction,
   getSwap2InstructionDataEncoder,
   isOverflowDefaultBinArrayBitmap,
   StrategyType,
@@ -27,7 +33,11 @@ import {
   MEMO_PROGRAM_ADDRESS,
 } from "../constants";
 import { ProgramStrategyType } from "../generated";
-import type { ZapRpc } from "../types";
+import {
+  DlmmDirectSwapQuoteRoute,
+  type DlmmDirectEstimateResult,
+  type ZapRpc,
+} from "../types";
 import { getExtraAccountMetasForTransferHook } from "./token2022";
 
 export async function getLbPairState(
@@ -106,6 +116,99 @@ export function getNextBinArrayIndexWithLiquidity(
     }
   }
   return null;
+}
+
+/** The active bin the zap deposits around, which its own swap moves when it goes through the pool. */
+export function getDlmmActiveIdAfterSwap(
+  { activeId, binStep }: LbPair,
+  { quote }: DlmmDirectEstimateResult,
+): number {
+  return quote?.route === DlmmDirectSwapQuoteRoute.Dlmm
+    ? DLMM.getBinIdFromPrice(quote.originalQuote.endPrice, binStep, true)
+    : activeId;
+}
+
+/**
+ * The bin arrays and the bitmap extension a DLMM zap in deposits with, and the instructions that
+ * create the missing ones. A bin array the position only reaches when the active bin moves within
+ * `maxActiveBinSlippage` is included if it exists.
+ */
+export async function getDlmmZapInBinArrays(
+  rpc: ZapRpc,
+  params: {
+    user: TransactionSigner;
+    lbPair: Address;
+    activeId: number;
+    minDeltaId: number;
+    maxDeltaId: number;
+    maxActiveBinSlippage: number;
+  },
+): Promise<{
+  binArrays: AccountMeta[];
+  binArrayBitmapExtension: Address | null;
+  initInstructions: (Instruction &
+    InstructionWithAccounts<readonly AccountMeta[]>)[];
+}> {
+  const { user, lbPair, activeId, maxActiveBinSlippage } = params;
+  const minBinId = activeId + params.minDeltaId;
+  const maxBinId = activeId + params.maxDeltaId;
+
+  const [bitmapExtension] = await deriveBinArrayBitmapExtension(
+    lbPair,
+    DLMM_PROGRAM_ADDRESS,
+  );
+  const [bitmapExtensionAccount, binArraysInReach] = await Promise.all([
+    fetchEncodedAccount(rpc, bitmapExtension),
+    fetchBinArrayExistence(
+      rpc,
+      lbPair,
+      DLMM_PROGRAM_ADDRESS,
+      getBinArrayIndexesCoverage(
+        minBinId - maxActiveBinSlippage,
+        maxBinId + maxActiveBinSlippage,
+      ),
+    ),
+  ]);
+  const requiredIndexes = getBinArrayIndexesCoverage(minBinId, maxBinId);
+  const binArrays = binArraysInReach.filter(
+    ({ index, exists }) => exists || requiredIndexes.includes(index),
+  );
+  const createsBitmapExtension =
+    !bitmapExtensionAccount.exists &&
+    requiredIndexes.some(isOverflowDefaultBinArrayBitmap);
+
+  const initInstructions: (Instruction &
+    InstructionWithAccounts<readonly AccountMeta[]>)[] = binArrays
+    .filter(({ exists }) => !exists)
+    .map(({ index, address }) =>
+      getInitializeBinArrayInstruction({
+        lbPair,
+        binArray: address,
+        funder: user,
+        index,
+      }),
+    );
+  if (createsBitmapExtension) {
+    initInstructions.push(
+      getInitializeBinArrayBitmapExtensionInstruction({
+        lbPair,
+        binArrayBitmapExtension: bitmapExtension,
+        funder: user,
+      }),
+    );
+  }
+
+  return {
+    binArrays: binArrays.map(({ address }) => ({
+      address,
+      role: AccountRole.WRITABLE,
+    })),
+    binArrayBitmapExtension:
+      bitmapExtensionAccount.exists || createsBitmapExtension
+        ? bitmapExtension
+        : null,
+    initInstructions,
+  };
 }
 
 /** Returns no accounts and no slices when neither mint has a transfer hook. */

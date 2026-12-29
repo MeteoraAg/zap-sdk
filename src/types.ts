@@ -53,6 +53,8 @@ export type ZapConfig = {
   jupiterApiKey?: string;
   /** Defaults to `JupiterApiVersion.V2`. */
   jupiterApiVersion?: JupiterApiVersion;
+  /** Leaves Jupiter out of the quotes, for a cluster it has no routes on, such as devnet. */
+  disableJupiter?: boolean;
 };
 
 ///// ZAPOUT TYPES /////

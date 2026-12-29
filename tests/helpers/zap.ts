@@ -327,7 +327,10 @@ export type ZapInDlmmOptions = {
   // Bins on each side of the active bin for a balanced position, or on the one side
   // that is deposited for a single-sided position.
   binDelta?: number;
+  // Takes the place of the range `binDelta` gives.
+  range?: { minDeltaId: number; maxDeltaId: number };
   singleSided?: DlmmSingleSided;
+  maxActiveBinSlippage?: number;
 };
 
 // Position range and active-bin preference for the requested deposit shape.
@@ -337,6 +340,12 @@ function getZapInDlmmRange(options: ZapInDlmmOptions): {
   favorXInActiveId: boolean;
 } {
   const binDelta = options.binDelta ?? 34;
+  if (options.range) {
+    return {
+      ...options.range,
+      favorXInActiveId: options.singleSided === DlmmSingleSided.X,
+    };
+  }
   switch (options.singleSided) {
     case DlmmSingleSided.X:
       return { minDeltaId: 0, maxDeltaId: binDelta, favorXInActiveId: true };
@@ -388,7 +397,7 @@ export async function zapInDlmmDirect(
   const params = await zap.getZapInDlmmDirectParams({
     user,
     directSwapEstimate: estimate.result,
-    maxActiveBinSlippage: 50,
+    maxActiveBinSlippage: options.maxActiveBinSlippage ?? 50,
     favorXInActiveId,
     maxTransferAmountExtendPercentage: 20,
     ...estimate.context,
@@ -442,7 +451,7 @@ export async function zapInDlmmIndirect(
   const params = await zap.getZapInDlmmIndirectParams({
     user,
     indirectSwapEstimate: estimate.result,
-    maxActiveBinSlippage: 50,
+    maxActiveBinSlippage: options.maxActiveBinSlippage ?? 50,
     favorXInActiveId,
     maxTransferAmountExtendPercentage: 20,
     ...estimate.context,
@@ -458,13 +467,13 @@ export async function zapInDlmmIndirect(
 }
 
 // Estimate the balancing swap and build the transactions that re-center an existing
-// position `binDelta` bins either side of the current active bin.
+// position to `range` around the current active bin.
 export async function rebalanceDlmmPosition(
   svm: LiteSVM,
   user: KeyPairSigner,
   lbPair: Address,
   position: Address,
-  binDelta: number = 34,
+  range = { minDeltaId: -34, maxDeltaId: 34 },
 ): Promise<
   RebalanceDlmmPositionResponse & { estimate: DlmmDirectRebalanceEstimate }
 > {
@@ -477,8 +486,7 @@ export async function rebalanceDlmmPosition(
     position,
     rpc,
     swapSlippageBps: 150,
-    minDeltaId: -binDelta,
-    maxDeltaId: binDelta,
+    ...range,
     strategy: StrategyType.Spot,
     jupiterQuoteOptions: { maxAccounts: 50 },
   });

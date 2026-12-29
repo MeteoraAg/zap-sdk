@@ -183,13 +183,10 @@ describe("DLMM pool whose tokens have a transfer hook", () => {
     expect(getLbPair(svm, lbPair).activeId).toBeLessThan(activeId);
 
     await send(
-      await rebalanceDlmmPosition(
-        svm,
-        user,
-        lbPair,
-        zapIn.position.address,
-        binDelta,
-      ),
+      await rebalanceDlmmPosition(svm, user, lbPair, zapIn.position.address, {
+        minDeltaId: -binDelta,
+        maxDeltaId: binDelta,
+      }),
       user,
     );
     await expectTwoSidedPosition(zapIn.position.address);

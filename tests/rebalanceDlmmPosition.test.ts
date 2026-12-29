@@ -178,13 +178,10 @@ describe("Rebalance DLMM position", () => {
       await mockJupiterWinning(move.sold);
     }
 
-    const result = await rebalanceDlmmPosition(
-      svm,
-      user,
-      lbPair,
-      position,
-      binDelta,
-    );
+    const result = await rebalanceDlmmPosition(svm, user, lbPair, position, {
+      minDeltaId: -binDelta,
+      maxDeltaId: binDelta,
+    });
 
     expect(result.estimate.result.swapType).toBe(move.swapType);
     expect(result.estimate.result.quote?.route).toBe(route.route);

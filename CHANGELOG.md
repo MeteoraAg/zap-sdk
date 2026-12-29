@@ -20,6 +20,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Breaking Changes
 
+## [3.1.0] - [PR #51](https://github.com/MeteoraAg/zap-sdk/pull/51)
+
+### Added
+
+- Added `disableJupiter` to `ZapConfig`. It leaves Jupiter out of the quotes, for a cluster it has no routes on, such as devnet.
+- Exported `getJupAndDammV2Quotes`, which gets the two quotes `getZapInDammV2DirectPoolParams` takes.
+- Added the helpers `getDlmmZapInBinArrays` and `getDlmmActiveIdAfterSwap`.
+
+### Fixed
+
+- `getZapInDlmmDirectParams`, `getZapInDlmmIndirectParams` and `rebalanceDlmmPosition` create the bin arrays and the bitmap extension that the new range needs and that do not exist yet. The transaction failed before. They pass no bin array outside the range unless the active bin can reach it within the slippage, so a range inside one bin array no longer needs the one above it.
+- When a DLMM zap in or rebalance swaps through the pool itself, `maxActiveBinSlippage` counts from the bin the swap ends in. The bins the swap crossed counted as slippage before.
+- A DLMM zap in or rebalance that swaps SOL through the pool wraps it once. It wrapped the swapped amount a second time before, which needed that much more SOL in the wallet.
+- A DLMM zap in or rebalance to a range that takes one token, such as one that ends at the active bin, swaps all of the other token to it. It swapped the wrong amount before and deposited almost nothing unless the caller set `singleSided`. The estimates now set it from the range when the caller leaves it out.
+- `estimateDlmmRebalanceSwap` quotes the pool without the liquidity that the rebalance withdraws before it swaps.
+- `getZapInDammV2DirectPoolParams` returns the right `swapInEstimate.inAmount` for a swap of token A through the pool when the two tokens have different decimals.
+- `getJupAndDammV2Quotes` counts the transfer fee of a Token 2022 mint in the DAMM v2 quote.
+
 ## [3.0.0] - [PR #45](https://github.com/MeteoraAg/zap-sdk/pull/45)
 
 ### Added

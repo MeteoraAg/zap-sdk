@@ -59,6 +59,8 @@ import {
   createDammV2SwapPayload,
   getDlmmRemainingAccounts,
   getDlmmTransferHookAccounts,
+  getDlmmActiveIdAfterSwap,
+  getDlmmZapInBinArrays,
   createDlmmSwapPayload,
   getLbPairState,
   getOrCreateATAInstruction,
@@ -78,7 +80,6 @@ import {
   convertLamportsToUiAmount,
   buildJupiterSwapTransaction,
   toProgramStrategyType,
-  filterOutCloseSplTokenAccountInstructions,
   isSingleSidedA,
   isSingleSidedB,
 } from "./helpers";
@@ -126,8 +127,6 @@ import DLMM, {
   NATIVE_MINT,
   getAndCapMaxActiveBinSlippage,
   BASIS_POINT_MAX,
-  getBinArraysRequiredByPositionRange,
-  deriveBinArrayBitmapExtension,
   MAX_ACTIVE_BIN_SLIPPAGE,
   type StrategyType,
   buildLiquidityStrategyParameters,
@@ -309,6 +308,7 @@ export class Zap {
     maxDeltaId: number;
     maxActiveBinSlippage: number;
     favorXInActiveId: boolean;
+    binArrayBitmapExtension: Address | null;
     binArrays: AccountMeta[];
     strategy: StrategyType;
   }): Promise<Instruction> {
@@ -321,6 +321,7 @@ export class Zap {
       maxDeltaId,
       maxActiveBinSlippage,
       favorXInActiveId,
+      binArrayBitmapExtension,
       binArrays,
       strategy,
     } = params;
@@ -328,16 +329,6 @@ export class Zap {
     const lbPairState = await getLbPairState(this.rpc, lbPair);
 
     const { tokenXMint, tokenYMint, reserveX, reserveY } = lbPairState;
-
-    const [binArrayBitmapExtension] = await deriveBinArrayBitmapExtension(
-      lbPair,
-      DLMM_PROGRAM_ADDRESS,
-    );
-
-    const binArrayBitmapExtensionAccount = await fetchEncodedAccount(
-      this.rpc,
-      binArrayBitmapExtension,
-    );
 
     const { tokenXProgram, tokenYProgram } = getTokenProgramId(lbPairState);
 
@@ -361,9 +352,7 @@ export class Zap {
       ledger: await deriveLedgerAccount(user.address),
       lbPair,
       position,
-      binArrayBitmapExtension: binArrayBitmapExtensionAccount.exists
-        ? binArrayBitmapExtension
-        : undefined,
+      binArrayBitmapExtension: binArrayBitmapExtension ?? undefined,
       userTokenX,
       userTokenY,
       reserveX,
@@ -400,7 +389,7 @@ export class Zap {
     maxDeltaId: number;
     maxActiveBinSlippage: number;
     favorXInActiveId: boolean;
-    binArrayBitmapExtension: Address;
+    binArrayBitmapExtension: Address | null;
     binArrays: AccountMeta[];
     strategy: StrategyType;
   }): Promise<Instruction> {
@@ -421,11 +410,6 @@ export class Zap {
     const lbPairState = await getLbPairState(this.rpc, lbPair);
 
     const { tokenXMint, tokenYMint, reserveX, reserveY } = lbPairState;
-
-    const binArrayBitmapExtensionAccount = await fetchEncodedAccount(
-      this.rpc,
-      binArrayBitmapExtension,
-    );
 
     const { tokenXProgram, tokenYProgram } = getTokenProgramId(lbPairState);
 
@@ -449,9 +433,7 @@ export class Zap {
       ledger: await deriveLedgerAccount(user.address),
       lbPair,
       position,
-      binArrayBitmapExtension: binArrayBitmapExtensionAccount.exists
-        ? binArrayBitmapExtension
-        : undefined,
+      binArrayBitmapExtension: binArrayBitmapExtension ?? undefined,
       userTokenX,
       userTokenY,
       reserveX,
@@ -839,7 +821,7 @@ export class Zap {
       amount = amountIn;
       const price = convertLamportsToUiAmount(
         new Decimal(quote.swapOutAmount.toString()),
-        tokenADecimal,
+        isInputTokenA ? tokenBDecimal : tokenADecimal,
       );
       swapInAmount = calculateDirectPoolSwapAmount(
         amountIn,
@@ -1558,7 +1540,7 @@ export class Zap {
    * @param params.maxTransferAmountExtendPercentage - The percentage to extend the max transfer amount after the swap
    * @param params.maxActiveBinSlippage - The maximum active bin slippage
    * @param params.directSwapEstimate - The result from the direct swap estimate
-   * @param params.singleSided - Optional single-sided deposit mode (X or Y only) - default is non-single-sided
+   * @param params.singleSided - Optional token of a deposit of one token, as the estimate returns it in its `context`
    * @returns The zap-in transaction parameters for a DLMM direct pool
    * @throws if input token mint does not match either tokenX or tokenY in the pool
    * @throws if fail to get jupiter quote or jupiter swap instruction
@@ -1582,8 +1564,12 @@ export class Zap {
       singleSided,
     } = params;
 
-    const dlmm = await DLMM.create(this.rpc, lbPair);
-    const { tokenXMint, tokenYMint, activeId } = dlmm.lbPair;
+    // The zap wraps and unwraps SOL itself
+    const dlmm = await DLMM.create(this.rpc, lbPair, {
+      skipSolWrappingOperation: true,
+    });
+    const { tokenXMint, tokenYMint } = dlmm.lbPair;
+    const activeId = getDlmmActiveIdAfterSwap(dlmm.lbPair, directSwapEstimate);
 
     if (inputTokenMint !== tokenXMint && inputTokenMint !== tokenYMint) {
       throw new Error("Input token must be tokenX or tokenY for direct route");
@@ -1651,14 +1637,6 @@ export class Zap {
           user,
           binArraysPubkey: binArrays.map((item) => item.publicKey),
         });
-
-        // Remove close account instructions if swapping involves native SOL
-        // The wrapped SOL account will be needed by the zap instruction
-        if (tokenXMint === NATIVE_MINT || tokenYMint === NATIVE_MINT) {
-          swapTx.instructions = filterOutCloseSplTokenAccountInstructions(
-            swapTx.instructions,
-          );
-        }
         swapInstructions.push(...swapTx.instructions);
       }
       maxTransferAmount = getExtendMaxAmountTransfer(
@@ -1682,26 +1660,16 @@ export class Zap {
       cleanUpInstructions.push(await unwrapSOLInstruction(user));
     }
 
-    const requiredBinArrays = await getBinArraysRequiredByPositionRange(
-      lbPair,
-      activeId + minDeltaId,
-      activeId + maxDeltaId,
-      DLMM_PROGRAM_ADDRESS,
-    );
-    const binArrays = requiredBinArrays.map(({ key }) => ({
-      address: key,
-      role: AccountRole.WRITABLE,
-    }));
-
-    const [binArrayBitmapExtension] = await deriveBinArrayBitmapExtension(
-      lbPair,
-      DLMM_PROGRAM_ADDRESS,
-    );
-
-    const binArrayBitmapExtensionAccount = await fetchEncodedAccount(
-      this.rpc,
-      binArrayBitmapExtension,
-    );
+    const { binArrays, binArrayBitmapExtension, initInstructions } =
+      await getDlmmZapInBinArrays(this.rpc, {
+        user,
+        lbPair,
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        maxActiveBinSlippage,
+      });
+    preInstructions.push(...initInstructions);
 
     return {
       user,
@@ -1725,9 +1693,7 @@ export class Zap {
       addressesByLookupTableAddress,
       cleanUpInstructions,
       binArrays,
-      binArrayBitmapExtension: binArrayBitmapExtensionAccount.exists
-        ? binArrayBitmapExtension
-        : null,
+      binArrayBitmapExtension,
       singleSided,
     };
   }
@@ -1749,7 +1715,7 @@ export class Zap {
    * @param params.swapSlippageBps - The swap slippage tolerance in basis points
    * @param params.maxTransferAmountExtendPercentage - The percentage to extend the max transfer amount after the swap
    * @param params.maxActiveBinSlippage - The maximum active bin slippage
-   * @param params.singleSided - Optional single-sided deposit mode (X or Y only) - default is non-single-sided
+   * @param params.singleSided - Optional token of a deposit of one token, as the estimate returns it in its `context`
    * @returns The zap-in transaction parameters for a DLMM indirect pool
    * @throws if input token mint matches either tokenX or tokenY in the pool
    * @throws if fail to get jupiter quote or jupiter swap instruction
@@ -1881,26 +1847,16 @@ export class Zap {
       maxTransferAmountExtendPercentage,
     );
 
-    const requiredBinArrays = await getBinArraysRequiredByPositionRange(
-      lbPair,
-      activeId + minDeltaId,
-      activeId + maxDeltaId,
-      DLMM_PROGRAM_ADDRESS,
-    );
-    const binArrays = requiredBinArrays.map(({ key }) => ({
-      address: key,
-      role: AccountRole.WRITABLE,
-    }));
-
-    const [binArrayBitmapExtension] = await deriveBinArrayBitmapExtension(
-      lbPair,
-      DLMM_PROGRAM_ADDRESS,
-    );
-
-    const binArrayBitmapExtensionAccount = await fetchEncodedAccount(
-      this.rpc,
-      binArrayBitmapExtension,
-    );
+    const { binArrays, binArrayBitmapExtension, initInstructions } =
+      await getDlmmZapInBinArrays(this.rpc, {
+        user,
+        lbPair,
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        maxActiveBinSlippage,
+      });
+    preInstructions.push(...initInstructions);
 
     return {
       user,
@@ -1922,9 +1878,7 @@ export class Zap {
       addressesByLookupTableAddress,
       cleanUpInstructions,
       binArrays,
-      binArrayBitmapExtension: binArrayBitmapExtensionAccount.exists
-        ? binArrayBitmapExtension
-        : null,
+      binArrayBitmapExtension,
       isDirectRoute: false,
       singleSided,
     };
@@ -1958,7 +1912,7 @@ export class Zap {
    * @param params.binArrays - The bin arrays required for the position
    * @param params.binArrayBitmapExtension - The bin array bitmap extension account if it exists
    * @param params.isDirectRoute - Whether this is a direct route
-   * @param params.singleSided - Optional single-sided deposit mode (X or Y only) - default is non-single-sided
+   * @param params.singleSided - Optional token of a deposit of one token, as the estimate returns it in its `context`
    * @returns The ordered instructions and the lookup tables they use
    */
   async buildZapInDlmmTransaction(
@@ -2151,9 +2105,7 @@ export class Zap {
       maxDeltaId,
       maxActiveBinSlippage,
       favorXInActiveId,
-      binArrayBitmapExtension:
-        binArrayBitmapExtension ||
-        (await deriveBinArrayBitmapExtension(lbPair, DLMM_PROGRAM_ADDRESS))[0],
+      binArrayBitmapExtension,
       binArrays,
       strategy,
     });
@@ -2214,7 +2166,10 @@ export class Zap {
       directSwapEstimate,
     } = params;
 
-    const dlmm = await DLMM.create(this.rpc, lbPair);
+    // The zap wraps and unwraps SOL itself
+    const dlmm = await DLMM.create(this.rpc, lbPair, {
+      skipSolWrappingOperation: true,
+    });
     const userPosition = await dlmm.getPosition(position);
     const { tokenXProgram, tokenYProgram } = getTokenProgramId(dlmm.lbPair);
 
@@ -2271,22 +2226,12 @@ export class Zap {
       MAX_ACTIVE_BIN_SLIPPAGE,
     );
 
-    let { initBinArrayInstructions, rebalancePositionInstruction } =
+    const { initBinArrayInstructions, rebalancePositionInstruction } =
       await dlmm.rebalancePosition(
         { simulationResult, rebalancePosition },
         maxActiveBinSlippage,
         user,
       );
-
-    if (
-      dlmm.lbPair.tokenXMint === NATIVE_MINT ||
-      dlmm.lbPair.tokenYMint === NATIVE_MINT
-    ) {
-      // rebalance liquidity tries to close the wrapped SOL account, we need to filter it out
-      rebalancePositionInstruction = filterOutCloseSplTokenAccountInstructions(
-        rebalancePositionInstruction,
-      );
-    }
 
     // swap tokens to balance if needed
     const tokenXAmount = BigInt(userPosition.positionData.totalXAmount);
@@ -2335,15 +2280,6 @@ export class Zap {
           binArraysPubkey: binArrays.map((item) => item.publicKey),
         });
 
-        if (
-          dlmm.lbPair.tokenXMint === NATIVE_MINT ||
-          dlmm.lbPair.tokenYMint === NATIVE_MINT
-        ) {
-          // dlmm swap tries to close the wrapped SOL account, we need to filter it out
-          swapTx.instructions = filterOutCloseSplTokenAccountInstructions(
-            swapTx.instructions,
-          );
-        }
         swapInstructions = swapTx.instructions;
       }
     }
@@ -2409,26 +2345,34 @@ export class Zap {
     );
     ledgerInstructions.push(updateLedgerYIx);
 
-    const requiredBinArrays = await getBinArraysRequiredByPositionRange(
-      lbPair,
-      dlmm.lbPair.activeId + minDeltaId,
-      dlmm.lbPair.activeId + maxDeltaId,
-      DLMM_PROGRAM_ADDRESS,
+    const activeId = getDlmmActiveIdAfterSwap(dlmm.lbPair, directSwapEstimate);
+    const { binArrays, binArrayBitmapExtension, initInstructions } =
+      await getDlmmZapInBinArrays(this.rpc, {
+        user,
+        lbPair,
+        activeId,
+        minDeltaId,
+        maxDeltaId,
+        maxActiveBinSlippage,
+      });
+    // The rebalance creates the missing accounts it uses itself
+    const rebalanceAccounts = rebalancePositionInstruction.flatMap(
+      ({ accounts = [] }) => accounts.map(({ address }) => address),
     );
-    const binArrays = requiredBinArrays.map(({ key }) => ({
-      address: key,
-      role: AccountRole.WRITABLE,
-    }));
+    const zapInitInstructions = initInstructions.filter(
+      ({ accounts }) => !rebalanceAccounts.includes(accounts[1].address),
+    );
 
     const zapInInstruction = await this.zapInDlmmForInitializedPosition({
       user,
       lbPair,
       position,
-      activeId: dlmm.lbPair.activeId,
+      activeId,
       minDeltaId,
       maxDeltaId,
       maxActiveBinSlippage,
       favorXInActiveId,
+      binArrayBitmapExtension,
       binArrays,
       strategy,
     });
@@ -2447,6 +2391,7 @@ export class Zap {
       instructions: [
         ...dedupeCreateAtaInstructions(setupInstructions),
         ...initBinArrayInstructions,
+        ...zapInitInstructions,
         ...rebalancePositionInstruction,
         ...swapInstructions,
         ...ledgerInstructions,
