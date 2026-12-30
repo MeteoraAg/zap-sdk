@@ -225,6 +225,7 @@ const zapOutTx = await zap.zapOutThroughJupiter({
 #### Notes
 
 - This function is used to zap out through Jupiter Aggregator v6.
+- It throws unless the swap instruction is built for `user` and pays the user's associated token account.
 - The flow is as such:
   - Get quote response from Jupiter API
   - Get swap instruction from Jupiter API using quote response

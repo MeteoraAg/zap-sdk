@@ -208,6 +208,8 @@ export interface JupiterInstructionLayout {
   amountInOffset: (dataLength: number) => number;
   /** Index of the user transfer authority in the instruction accounts */
   userTransferAuthorityIndex: number;
+  /** Indexes of the token accounts that can receive the output. An optional one that is not set holds the Jupiter program */
+  destinationTokenAccountIndexes: number[];
 }
 
 export interface JupiterBlockhashWithMetadata {

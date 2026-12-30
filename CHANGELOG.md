@@ -28,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - Exported `getJupAndDammV2Quotes`, which gets the two quotes `getZapInDammV2DirectPoolParams` takes.
 - Added the optional `favorXInActiveId` to `estimateDlmmDirectSwap`, `estimateDlmmIndirectSwap` and `estimateDlmmRebalanceSwap`. Pass the value the zap in or rebalance gets, so that a range that starts at the active bin takes token X alone. About half of the input was left in the wallet before.
 
+### Changed
+
+- `buildJupiterSwapTransaction` and `zapOutThroughJupiter` throw unless the swap instruction calls Jupiter, is built for the user and pays the user's associated token account. `buildJupiterSwapTransaction` also throws when the instruction swaps another amount. A response that Jupiter built for another destination is no longer accepted.
+
 ### Fixed
 
 - `getZapInDlmmDirectParams`, `getZapInDlmmIndirectParams` and `rebalanceDlmmPosition` create the bin arrays and the bitmap extension that the new range needs and that do not exist yet. The transaction failed before. They pass no bin array outside the range unless the active bin can reach it within the slippage, so a range inside one bin array no longer needs the one above it.

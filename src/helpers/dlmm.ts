@@ -14,8 +14,8 @@ import DLMM, {
   deriveBinArrayBitmapExtension,
   deriveEventAuthority,
   deriveOracle,
+  fetchBinArrayBitmapExtension,
   fetchBinArrayExistence,
-  fetchMaybeBinArrayBitmapExtension,
   getBinArrayIndexesCoverage,
   getInitializeBinArrayBitmapExtensionInstruction,
   getInitializeBinArrayInstruction,
@@ -52,8 +52,11 @@ export async function getBinArrayBitmapExtension(
   rpc: ZapRpc,
   binArray: Address,
 ): Promise<BinArrayBitmapExtension | null> {
-  const account = await fetchMaybeBinArrayBitmapExtension(rpc, binArray);
-  return account.exists ? account.data : null;
+  if (!(await isAccountOwnedBy(rpc, binArray, DLMM_PROGRAM_ADDRESS))) {
+    return null;
+  }
+  const { data } = await fetchBinArrayBitmapExtension(rpc, binArray);
+  return data;
 }
 
 function isBitSet(bitmap: bigint, bit: bigint): boolean {

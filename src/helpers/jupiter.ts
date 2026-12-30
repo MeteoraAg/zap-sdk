@@ -4,6 +4,7 @@ import {
   fetchAddressesForLookupTables,
   getBase16Decoder,
   getBase64Encoder,
+  getU64Decoder,
   upgradeRoleToSigner,
   type AccountMeta,
   type AccountSignerMeta,
@@ -16,8 +17,14 @@ import {
   type TransactionSigner,
 } from "@solana/kit";
 import {
+  findAssociatedTokenPda,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import {
   DEFAULT_JUPITER_API_URL,
   DEFAULT_JUPITER_API_VERSION,
+  JUP_V6_PROGRAM_ADDRESS,
   JUPITER_INSTRUCTION_LAYOUTS,
 } from "../constants";
 import {
@@ -83,6 +90,46 @@ function isJupiterSwapInstructionForUser(
   );
   const authority = swapInstruction.accounts[layout.userTransferAuthorityIndex];
   return authority?.pubkey === user;
+}
+
+/**
+ * Throws unless the swap instruction calls Jupiter for `user` and pays `outputMint` to the
+ * associated token account of `user`. The API that built it is configurable and not trusted.
+ */
+export async function assertJupiterSwapPaysUser(
+  swapInstruction: JupiterInstruction,
+  user: Address,
+  outputMint: Address,
+): Promise<void> {
+  if (swapInstruction.programId !== JUP_V6_PROGRAM_ADDRESS) {
+    throw new Error(
+      `Jupiter swap instruction calls ${swapInstruction.programId}, not Jupiter`,
+    );
+  }
+  if (!isJupiterSwapInstructionForUser(swapInstruction, user)) {
+    throw new Error(`Jupiter swap instruction is not built for ${user}`);
+  }
+
+  const { destinationTokenAccountIndexes } = getJupiterInstructionLayout(
+    getBase64Encoder().encode(swapInstruction.data),
+  );
+  const associatedTokenAccounts = await Promise.all(
+    [TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS].map((tokenProgram) =>
+      findAssociatedTokenPda({ mint: outputMint, owner: user, tokenProgram }),
+    ),
+  );
+  const allowed: string[] = [
+    JUP_V6_PROGRAM_ADDRESS,
+    ...associatedTokenAccounts.map(([account]) => account),
+  ];
+  for (const index of destinationTokenAccountIndexes) {
+    const destination = swapInstruction.accounts[index]?.pubkey;
+    if (!allowed.includes(destination)) {
+      throw new Error(
+        `Jupiter swap instruction pays ${destination}, not the associated token account of ${user}`,
+      );
+    }
+  }
 }
 
 function jupiterHeaders(apiKey: string, json: boolean): Record<string, string> {
@@ -328,7 +375,9 @@ export function getJupiterCreateAtaInstructions(
  * Otherwise a new quote is fetched with `slippageBps`, which `jupiterQuoteOptions` can override.
  * `setupInstructions` holds all of Jupiter's setup instructions. Their token account create instructions must run
  * before the swap. The rest wrap SOL, which the zap does itself.
- * Throws when the quote does not match the swap, or when the quote, swap instruction or lookup tables cannot be fetched.
+ * Throws when the quote or the swap instruction does not match the swap, when the instruction pays
+ * another account than the associated token account of `user`, or when the quote, swap instruction or
+ * lookup tables cannot be fetched.
  */
 export async function buildJupiterSwapTransaction(
   rpc: ZapRpc,
@@ -379,10 +428,26 @@ export async function buildJupiterSwapTransaction(
     quoteResponse,
     config,
   );
+  await assertJupiterSwapPaysUser(
+    swapInstructionResponse.swapInstruction,
+    user.address,
+    outputMint,
+  );
   const instruction = toInstruction(
     swapInstructionResponse.swapInstruction,
     user,
   );
+  const amountIn = getU64Decoder().decode(
+    instruction.data,
+    getJupiterInstructionLayout(instruction.data).amountInOffset(
+      instruction.data.length,
+    ),
+  );
+  if (amountIn !== amount) {
+    throw new Error(
+      `Jupiter swap instruction swaps ${amountIn}, not the ${amount} asked for`,
+    );
+  }
   const setupInstructions = swapInstructionResponse.setupInstructions.map(
     (setupInstruction) => toInstruction(setupInstruction, user),
   );

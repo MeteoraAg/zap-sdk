@@ -82,6 +82,7 @@ import {
   isSingleSidedB,
 } from "./helpers";
 import {
+  assertJupiterSwapPaysUser,
   getJupiterCreateAtaInstructions,
   getJupiterInstructionLayout,
   getJupiterAddressesByLookupTableAddress,
@@ -2918,6 +2919,11 @@ export class Zap {
       { mint: inputMint, owner: user.address, tokenProgram: inputTokenProgram },
     );
 
+    await assertJupiterSwapPaysUser(
+      jupiterSwapResponse.swapInstruction,
+      user.address,
+      outputMint,
+    );
     const { accounts: remainingAccounts, data: payloadData } = toInstruction(
       jupiterSwapResponse.swapInstruction,
       user,

@@ -1,11 +1,35 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createNoopSigner,
+  generateKeyPairSigner,
+  getBase64Decoder,
+  getU64Encoder,
+  type Address,
+} from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import {
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import { NATIVE_MINT } from "@meteora-ag/dlmm";
+import { LiteSVM } from "litesvm";
 
 import {
+  buildJupiterSwapTransaction,
   getJupiterSwapInstruction,
   JupiterApiVersion,
+  type JupiterBuildResponse,
   type JupiterQuoteResponse,
 } from "../src";
+import {
+  JUP_V6_PROGRAM_ADDRESS,
+  JUP_V6_ROUTE_DISCRIMINATOR,
+  JUP_V6_ROUTE_V2_DISCRIMINATOR,
+  JUP_V6_SHARED_ACCOUNTS_ROUTE_DISCRIMINATOR,
+  JUP_V6_SHARED_ACCOUNTS_ROUTE_V2_DISCRIMINATOR,
+} from "../src/constants";
+import { createSvmRpc } from "./helpers/rpc";
+import { getAssociatedTokenAddress } from "./helpers/token";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -22,4 +46,119 @@ it("reports why Jupiter API v1 refuses a swap instruction request", async () => 
       { jupiterApiVersion: JupiterApiVersion.V1 },
     ),
   ).rejects.toThrow("Jupiter swap instruction failed (401): Invalid API key");
+});
+
+// Account positions of Jupiter's IDL, tests/fixtures/jupiter.json
+describe.each([
+  {
+    name: "route",
+    discriminator: JUP_V6_ROUTE_DISCRIMINATOR,
+    amountInOffset: 8,
+    authority: 1,
+    destinations: [3, 4],
+  },
+  {
+    name: "shared_accounts_route",
+    discriminator: JUP_V6_SHARED_ACCOUNTS_ROUTE_DISCRIMINATOR,
+    amountInOffset: 8,
+    authority: 2,
+    destinations: [6],
+  },
+  {
+    name: "route_v2",
+    discriminator: JUP_V6_ROUTE_V2_DISCRIMINATOR,
+    amountInOffset: 8,
+    authority: 0,
+    destinations: [2, 7],
+  },
+  {
+    name: "shared_accounts_route_v2",
+    discriminator: JUP_V6_SHARED_ACCOUNTS_ROUTE_V2_DISCRIMINATOR,
+    amountInOffset: 9,
+    authority: 1,
+    destinations: [5],
+  },
+])("$name", ({ discriminator, amountInOffset, authority, destinations }) => {
+  const AMOUNT = 1_000n;
+  const rpc = createSvmRpc(new LiteSVM());
+
+  async function buildSwap(
+    user: Address,
+    outputMint: Address,
+    {
+      destination = {},
+      programId = JUP_V6_PROGRAM_ADDRESS,
+      amountIn = AMOUNT,
+      tokenProgram = TOKEN_PROGRAM_ADDRESS,
+    }: {
+      destination?: Record<number, Address>;
+      programId?: Address;
+      amountIn?: bigint;
+      tokenProgram?: Address;
+    } = {},
+  ) {
+    const data = new Uint8Array(amountInOffset + 19);
+    data.set(discriminator);
+    data.set(getU64Encoder().encode(amountIn), amountInOffset);
+
+    const pubkeys = Array<Address>(12).fill(JUP_V6_PROGRAM_ADDRESS);
+    pubkeys[authority] = user;
+    pubkeys[destinations[0]] = await getAssociatedTokenAddress(
+      outputMint,
+      user,
+      tokenProgram,
+    );
+    for (const [index, account] of Object.entries(destination)) {
+      pubkeys[Number(index)] = account;
+    }
+
+    const quote = {
+      inAmount: AMOUNT.toString(),
+      setupInstructions: [],
+      swapInstruction: {
+        programId,
+        accounts: pubkeys.map((pubkey) => ({
+          pubkey,
+          isSigner: pubkey === user,
+          isWritable: false,
+        })),
+        data: getBase64Decoder().decode(data),
+      },
+      addressesByLookupTableAddress: null,
+    } as unknown as JupiterBuildResponse;
+    return buildJupiterSwapTransaction(
+      rpc,
+      createNoopSigner(user),
+      NATIVE_MINT,
+      outputMint,
+      AMOUNT,
+      50,
+      quote,
+    );
+  }
+
+  it("accepts only a swap that pays the user", async () => {
+    const [{ address: user }, { address: mint }, { address: other }] =
+      await Promise.all([
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+        generateKeyPairSigner(),
+      ]);
+
+    await buildSwap(user, mint);
+    await buildSwap(user, mint, { tokenProgram: TOKEN_2022_PROGRAM_ADDRESS });
+
+    const otherAccount = await getAssociatedTokenAddress(mint, other);
+    for (const index of destinations) {
+      await expect(
+        buildSwap(user, mint, { destination: { [index]: otherAccount } }),
+      ).rejects.toThrow(`Jupiter swap instruction pays ${otherAccount}`);
+    }
+    await expect(
+      buildSwap(user, mint, { programId: SYSTEM_PROGRAM_ADDRESS }),
+    ).rejects.toThrow("not Jupiter");
+    await expect(
+      buildSwap(user, mint, { amountIn: AMOUNT + 1n }),
+    ).rejects.toThrow("Jupiter swap instruction swaps 1001");
+  });
 });
