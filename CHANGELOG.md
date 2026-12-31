@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Breaking Changes
 
-## [3.1.0] - [PR #51](https://github.com/MeteoraAg/zap-sdk/pull/51)
+## [3.1.1] - [PR #51](https://github.com/MeteoraAg/zap-sdk/pull/51)
 
 ### Added
 
