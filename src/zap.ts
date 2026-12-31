@@ -156,6 +156,9 @@ import {
   calculateDirectPoolSwapAmount,
   calculateIndirectPoolSwapAmount,
   getExtendMaxAmountTransfer,
+  getMinSwapAmount,
+  limitSwapAmount,
+  MIN_DEPOSIT_UNITS,
 } from "./helpers/zapin";
 
 export class Zap {
@@ -817,19 +820,24 @@ export class Zap {
         isInputTokenA ? tokenBDecimal : tokenADecimal,
       );
 
-      swapInAmount = calculateDirectPoolSwapAmount(
+      swapInAmount = limitSwapAmount(
+        calculateDirectPoolSwapAmount(
+          amountIn,
+          inputTokenDecimal,
+          price,
+          convertLamportsToUiAmount(
+            new Decimal(poolBalanceTokenA.toString()),
+            tokenADecimal,
+          ),
+          convertLamportsToUiAmount(
+            new Decimal(poolBalanceTokenB.toString()),
+            tokenBDecimal,
+          ),
+          isInputTokenA,
+        ),
         amountIn,
-        inputTokenDecimal,
-        price,
-        convertLamportsToUiAmount(
-          new Decimal(poolBalanceTokenA.toString()),
-          tokenADecimal,
-        ),
-        convertLamportsToUiAmount(
-          new Decimal(poolBalanceTokenB.toString()),
-          tokenBDecimal,
-        ),
-        isInputTokenA,
+        getMinSwapAmount(jupiterQuote),
+        MIN_DEPOSIT_UNITS,
       );
 
       amount = amountIn - swapInAmount;
@@ -1290,19 +1298,24 @@ export class Zap {
         tokenBDecimal,
       );
 
-      const swapAmountToA = calculateIndirectPoolSwapAmount(
+      const swapAmountToA = limitSwapAmount(
+        calculateIndirectPoolSwapAmount(
+          amountIn,
+          inputTokenDecimal,
+          priceA,
+          priceB,
+          convertLamportsToUiAmount(
+            new Decimal(poolBalanceTokenA.toString()),
+            tokenADecimal,
+          ),
+          convertLamportsToUiAmount(
+            new Decimal(poolBalanceTokenB.toString()),
+            tokenBDecimal,
+          ),
+        ),
         amountIn,
-        inputTokenDecimal,
-        priceA,
-        priceB,
-        convertLamportsToUiAmount(
-          new Decimal(poolBalanceTokenA.toString()),
-          tokenADecimal,
-        ),
-        convertLamportsToUiAmount(
-          new Decimal(poolBalanceTokenB.toString()),
-          tokenBDecimal,
-        ),
+        getMinSwapAmount(jupiterQuoteToA),
+        getMinSwapAmount(jupiterQuoteToB),
       );
 
       const swapAmountToB = amountIn - swapAmountToA;

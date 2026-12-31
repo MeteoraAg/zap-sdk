@@ -82,6 +82,41 @@ export function calculateIndirectPoolSwapAmount(
   );
 }
 
+/** One unit for what rounding uses up and one to deposit */
+export const MIN_DEPOSIT_UNITS = 2n;
+
+/** The input that buys `MIN_DEPOSIT_UNITS` of the output at the price of `quote`. */
+export function getMinSwapAmount({
+  inAmount,
+  outAmount,
+}: JupiterQuoteResponse): bigint {
+  // The quote for a cheap input token can round to 0
+  return (
+    (MIN_DEPOSIT_UNITS * BigInt(inAmount)) / (BigInt(outAmount) || 1n) + 1n
+  );
+}
+
+/**
+ * Limits `swapAmount`, the part of `amount` that goes to one token, so that both tokens get
+ * something. A pool inside its price range takes at least one unit of each, and the share of one
+ * rounds to 0 when the price is close to the end of the range.
+ */
+export function limitSwapAmount(
+  swapAmount: bigint,
+  amount: bigint,
+  minSwapAmount: bigint,
+  minRest: bigint,
+): bigint {
+  const maxSwapAmount = amount - minRest;
+  if (maxSwapAmount < minSwapAmount) {
+    return swapAmount;
+  }
+  if (swapAmount < minSwapAmount) {
+    return minSwapAmount;
+  }
+  return swapAmount > maxSwapAmount ? maxSwapAmount : swapAmount;
+}
+
 export async function getJupAndDammV2Quotes({
   rpc,
   user,

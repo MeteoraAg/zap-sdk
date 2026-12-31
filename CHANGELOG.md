@@ -58,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 - `getZapInDlmmProDirectParams` takes a fraction of a basis point in `swapSlippageBps`, like the other zap ins. It threw before.
 - `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` find the position NFT in the user's associated token account when it was transferred there. The zap in failed before. A caller that sets `positionNftAccount` on the params for this can stop doing so.
 - `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` work for a pool without liquidity when Jupiter quotes the swaps. They threw before.
+- `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` work for a pool whose price is so close to the end of its range that the pool takes almost none of one token, when the swap goes through Jupiter. The zap in failed before, or swapped the whole input and deposited nothing.
 - `getZapInDammV2DirectPoolParams` returns the right `swapInEstimate.inAmount` for a swap of token A through the pool when the two tokens have different decimals, and for a swap of all of the input through the pool, where it was 0.
 - `getJupAndDammV2Quotes` counts the transfer fee of a Token 2022 mint in the DAMM v2 quote.
 - A zap in or rebalance creates the user's ledger account whenever it is not initialized. The transaction failed in some cases before.
