@@ -16,6 +16,7 @@ import { LiteSVM } from "litesvm";
 
 import {
   buildJupiterSwapTransaction,
+  getJupiterQuote,
   getJupiterSwapInstruction,
   JupiterApiVersion,
   type JupiterBuildResponse,
@@ -47,6 +48,42 @@ it("reports why Jupiter API v1 refuses a swap instruction request", async () => 
     ),
   ).rejects.toThrow("Jupiter swap instruction failed (401): Invalid API key");
 });
+
+describe.each([JupiterApiVersion.V1, JupiterApiVersion.V2])(
+  "a quote of Jupiter API %s",
+  (jupiterApiVersion) => {
+    const getQuote = (respond: () => Response) => {
+      vi.stubGlobal("fetch", async () => respond());
+      return getJupiterQuote(
+        {
+          inputMint: NATIVE_MINT,
+          outputMint: SYSTEM_PROGRAM_ADDRESS,
+          amount: 1_000n,
+          user: SYSTEM_PROGRAM_ADDRESS,
+        },
+        { jupiterApiVersion },
+      );
+    };
+
+    it("is null when there is no route", async () => {
+      const quote = await getQuote(
+        () => new Response('{"error":"No routes found"}', { status: 400 }),
+      );
+      expect(quote).toBeNull();
+    });
+
+    it("throws when the request fails", async () => {
+      await expect(
+        getQuote(() => new Response("Too many requests", { status: 429 })),
+      ).rejects.toThrow("Jupiter quote failed (429): Too many requests");
+      await expect(
+        getQuote(() => {
+          throw new TypeError("fetch failed");
+        }),
+      ).rejects.toThrow("Jupiter quote failed to fetch");
+    });
+  },
+);
 
 // Account positions of Jupiter's IDL, tests/fixtures/jupiter.json
 describe.each([

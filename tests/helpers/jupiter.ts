@@ -20,6 +20,7 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import { LiteSVM } from "litesvm";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
 import {
   deriveEventAuthority as deriveDammV2EventAuthority,
@@ -533,6 +534,7 @@ async function buildJupiterSwapInstructionResponse(
 
 export type JupiterMockRoute = {
   outputMint: Address;
+  // SYSTEM_PROGRAM_ADDRESS for a route that is only quoted.
   swapPool: Address;
   // Quoted output, either fixed or computed from the requested input amount.
   outAmount: bigint | ((inAmount: bigint) => bigint);
@@ -576,13 +578,14 @@ export function mockJupiterFetch(
     ]),
   );
 
-  const findRoute = (outputMint: string): JupiterMockRoute => {
-    const route = routes.find((r) => r.outputMint === outputMint);
-    if (!route) {
-      throw new Error(`No mock Jupiter route for outputMint ${outputMint}`);
-    }
-    return route;
-  };
+  const findRoute = (outputMint: string | null) =>
+    routes.find((r) => r.outputMint === outputMint);
+
+  const respond = (body: object, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
 
   const mock = async (
     input: string | URL | Request,
@@ -590,35 +593,35 @@ export function mockJupiterFetch(
   ): Promise<Response> => {
     const url = input.toString();
 
-    if (url.includes("/swap/v1/quote")) {
-      const urlObj = new URL(url);
-      const inAmount = BigInt(urlObj.searchParams.get("amount") || "0");
-      const outputMintStr = urlObj.searchParams.get("outputMint")!;
-      const route = findRoute(outputMintStr);
-      const quote = buildJupiterQuoteResponse(
-        inputTokenMint,
-        route.outputMint,
-        inAmount,
-        getOutAmount(route, inAmount),
-      );
-      return new Response(JSON.stringify(quote), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
+    if (url.includes("/swap/v1/quote") || url.includes("/swap/v2/build")) {
+      const { searchParams } = new URL(url);
+      const inAmount = BigInt(searchParams.get("amount") || "0");
+      const route = findRoute(searchParams.get("outputMint"));
+      if (!route) {
+        return respond({ error: "No routes found" }, 400);
+      }
+      const outAmount = getOutAmount(route, inAmount);
+      if (
+        url.includes("/swap/v1/quote") ||
+        route.swapPool === SYSTEM_PROGRAM_ADDRESS
+      ) {
+        return respond(
+          buildJupiterQuoteResponse(
+            inputTokenMint,
+            route.outputMint,
+            inAmount,
+            outAmount,
+          ),
+        );
+      }
 
-    if (url.includes("/swap/v2/build")) {
-      const urlObj = new URL(url);
-      const inAmount = BigInt(urlObj.searchParams.get("amount") || "0");
-      const taker = address(urlObj.searchParams.get("taker")!);
-      const route = findRoute(urlObj.searchParams.get("outputMint")!);
       const buildResponse = await buildJupiterBuildResponse(
         svm,
         route,
-        taker,
+        address(searchParams.get("taker")!),
         inputTokenMint,
         inAmount,
-        getOutAmount(route, inAmount),
+        outAmount,
       );
       const lookupTable = lookupTables.get(route)!;
       // v2 returns the table contents, so the SDK needs no RPC call.
@@ -629,17 +632,13 @@ export function mockJupiterFetch(
           buildResponse.swapInstruction.accounts,
         ),
       };
-      return new Response(JSON.stringify(buildResponse), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return respond(buildResponse);
     }
 
     if (url.includes("/swap/v1/swap-instructions")) {
       const body = JSON.parse((init?.body as string) || "{}");
       const inAmount = BigInt(body.quoteResponse?.inAmount || "0");
-      const outputMintStr = body.quoteResponse?.outputMint;
-      const route = findRoute(outputMintStr);
+      const route = findRoute(body.quoteResponse?.outputMint)!;
       const swapResponse = await buildJupiterSwapInstructionResponse(
         svm,
         route,
@@ -655,10 +654,7 @@ export function mockJupiterFetch(
         swapResponse.swapInstruction.accounts,
       );
       swapResponse.addressLookupTableAddresses = [lookupTable];
-      return new Response(JSON.stringify(swapResponse), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return respond(swapResponse);
     }
 
     return originalFetch(input, init as any);

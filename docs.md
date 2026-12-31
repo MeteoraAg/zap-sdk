@@ -582,7 +582,7 @@ type ZapConfig = {
 
 #### Returns
 
-A Jupiter quote response, or `null` when the request fails or `disableJupiter` is set.
+A Jupiter quote response, or `null` when Jupiter has no route for the swap or `disableJupiter` is set. Throws when the request fails, for example because of a rate limit.
 
 - v2 (default): the `GET /swap/v2/build` response (`JupiterBuildResponse`), which contains the quote fields and the swap instructions built for `user`.
 - v1: the `GET /swap/v1/quote` response. (deprecated)

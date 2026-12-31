@@ -481,7 +481,7 @@ export async function estimateDlmmIndirectSwap({
   }
 
   const halfAmount = amountIn / 2n;
-  const [quoteToXResult, quoteToYResult] = await Promise.allSettled([
+  const [quoteToX, quoteToY] = await Promise.all([
     getJupiterQuote(
       {
         inputMint: inputTokenMint,
@@ -509,11 +509,6 @@ export async function estimateDlmmIndirectSwap({
       config,
     ),
   ]);
-
-  const quoteToX =
-    quoteToXResult.status === "fulfilled" ? quoteToXResult.value : null;
-  const quoteToY =
-    quoteToYResult.status === "fulfilled" ? quoteToYResult.value : null;
 
   if (!quoteToX || !quoteToY) {
     throw new Error(
@@ -627,7 +622,7 @@ export async function estimateDlmmIndirectSwap({
   }
 
   // Get final quotes with refined amounts
-  const [finalQuoteToXResult, finalQuoteToYResult] = await Promise.allSettled([
+  const [finalQuoteToX, finalQuoteToY] = await Promise.all([
     getJupiterQuote(
       {
         inputMint: inputTokenMint,
@@ -655,15 +650,6 @@ export async function estimateDlmmIndirectSwap({
       config,
     ),
   ]);
-
-  const finalQuoteToX =
-    finalQuoteToXResult.status === "fulfilled"
-      ? finalQuoteToXResult.value
-      : null;
-  const finalQuoteToY =
-    finalQuoteToYResult.status === "fulfilled"
-      ? finalQuoteToYResult.value
-      : null;
 
   if (!finalQuoteToX || !finalQuoteToY) {
     // Fallback to initial 50:50 quotes

@@ -151,27 +151,42 @@ function toSearchParams(params: GetJupiterQuoteParams): URLSearchParams {
   return searchParams;
 }
 
+async function fetchJupiterQuote<T extends JupiterQuoteResponse>(
+  url: string,
+  apiKey: string,
+): Promise<T | null> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      headers: jupiterHeaders(apiKey, false),
+    });
+  } catch (error) {
+    throw new Error("Jupiter quote failed to fetch");
+  }
+
+  // Jupiter answers with a 400 when it has no route for the swap
+  if (response.status === 400) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(
+      `Jupiter quote failed (${response.status}): ${await response.text()}`,
+    );
+  }
+
+  return (await response.json()) as T;
+}
+
 async function fetchJupiterQuoteV1(
   params: GetJupiterQuoteParams,
   config?: ZapConfig,
 ): Promise<JupiterQuoteResponse | null> {
   const { url: baseUrl, apiKey } = resolveJupiterConfig(config);
-  const url = `${baseUrl}/swap/v1/quote?${toSearchParams(params).toString()}`;
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: jupiterHeaders(apiKey, false),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    return (await response.json()) as JupiterQuoteResponse;
-  } catch (error) {
-    return null;
-  }
+  return fetchJupiterQuote(
+    `${baseUrl}/swap/v1/quote?${toSearchParams(params).toString()}`,
+    apiKey,
+  );
 }
 
 async function fetchJupiterBuildV2(
@@ -181,22 +196,10 @@ async function fetchJupiterBuildV2(
   const { url: baseUrl, apiKey } = resolveJupiterConfig(config);
   const searchParams = toSearchParams(params);
   searchParams.set("taker", params.user);
-  const url = `${baseUrl}/swap/v2/build?${searchParams.toString()}`;
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: jupiterHeaders(apiKey, false),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    return (await response.json()) as JupiterBuildResponse;
-  } catch (error) {
-    return null;
-  }
+  return fetchJupiterQuote(
+    `${baseUrl}/swap/v2/build?${searchParams.toString()}`,
+    apiKey,
+  );
 }
 
 /**
@@ -204,7 +207,8 @@ async function fetchJupiterBuildV2(
  * - v1: `GET /swap/v1/quote`, returns the quote only.
  * - v2: `GET /swap/v2/build`, returns the quote together with the swap instructions built for `params.user`
  *   (a `JupiterBuildResponse`), so no second request is needed for the swap.
- * Returns null when the request fails or `config.disableJupiter` is set.
+ * Returns null when Jupiter has no route for the swap or `config.disableJupiter` is set. Throws when
+ * the request fails, for example because of a rate limit.
  *
  * `params.queryParams` is forwarded to Jupiter as-is, and Jupiter uses its own default for every
  * parameter not given. A low `maxAccounts` can give a much thinner route than a Jupiter UI quote.

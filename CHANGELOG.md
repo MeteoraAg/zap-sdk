@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 ### Changed
 
 - `buildJupiterSwapTransaction` and `zapOutThroughJupiter` throw unless the swap instruction calls Jupiter, is built for the user and pays the user's associated token account. `buildJupiterSwapTransaction` also throws when the instruction swaps another amount. A response that Jupiter built for another destination is no longer accepted.
+- `getJupiterQuote`, `getJupAndDammV2Quotes` and the DLMM and DLMM Pro estimates throw when the request to Jupiter fails, for example because of a rate limit. They counted that as no route before, so a zap could swap through the pool at a worse price. A quote is still `null` when Jupiter has no route.
 - Bumped the dependencies `@meteora-ag/cp-amm-sdk` to `^2.0.2`, `@meteora-ag/dlmm` to `^2.0.2` and `@meteora-ag/dlmm-pro-sdk` to `^0.3.2`.
 
 ### Deprecated
