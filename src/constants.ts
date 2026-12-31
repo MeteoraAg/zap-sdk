@@ -53,8 +53,8 @@ export const JUP_V6_SHARED_ACCOUNTS_ROUTE_V2_DISCRIMINATOR = [
 const toHex = (discriminator: number[]) =>
   getBase16Decoder().decode(Uint8Array.from(discriminator));
 
-// Where amount_in sits in the instruction data and which account is the user transfer authority,
-// keyed by the hex of the 8-byte discriminator.
+// Where amount_in sits in the instruction data and which accounts are the user transfer authority
+// and the destination, keyed by the hex of the 8-byte discriminator.
 // v1 (route, shared_accounts_route): route_plan vec comes first, so amount_in is found from the end:
 //   amount_in(u64) + quoted_out_amount(u64) + slippage_bps(u16) + platform_fee_bps(u8) = 19 bytes.
 // v2 (route_v2, shared_accounts_route_v2): amount_in comes right after the discriminator (and the u8 id for shared).
@@ -67,22 +67,26 @@ export const JUPITER_INSTRUCTION_LAYOUTS: Record<
     amountInOffset: (dataLength) =>
       dataLength - AMOUNT_IN_JUP_V6_REVERSE_OFFSET,
     userTransferAuthorityIndex: 1,
+    destinationTokenAccountIndexes: [3, 4],
   },
   // shared_accounts_route
   [toHex(JUP_V6_SHARED_ACCOUNTS_ROUTE_DISCRIMINATOR)]: {
     amountInOffset: (dataLength) =>
       dataLength - AMOUNT_IN_JUP_V6_REVERSE_OFFSET,
     userTransferAuthorityIndex: 2,
+    destinationTokenAccountIndexes: [6],
   },
   // route_v2
   [toHex(JUP_V6_ROUTE_V2_DISCRIMINATOR)]: {
     amountInOffset: () => 8,
     userTransferAuthorityIndex: 0,
+    destinationTokenAccountIndexes: [2, 7],
   },
   // shared_accounts_route_v2
   [toHex(JUP_V6_SHARED_ACCOUNTS_ROUTE_V2_DISCRIMINATOR)]: {
     amountInOffset: () => 9,
     userTransferAuthorityIndex: 1,
+    destinationTokenAccountIndexes: [5],
   },
 };
 
@@ -96,3 +100,8 @@ export const AMOUNT_IN_DLMM_PRO_OFFSET = 8;
 
 export const DEFAULT_JUPITER_API_URL = "https://api.jup.ag";
 export const DEFAULT_JUPITER_API_VERSION = JupiterApiVersion.V2;
+
+// The least a zap plans for each token its position takes: one unit to deposit, one for the rounding
+// of the swap and up to three for Token 2022 transfer fees, which take at least one unit each into
+// the swap, out of it and into the pool.
+export const MIN_DEPOSIT_UNITS = 5n;

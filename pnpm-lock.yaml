@@ -9,14 +9,14 @@ importers:
   .:
     dependencies:
       '@meteora-ag/cp-amm-sdk':
-        specifier: ^2.0.1
-        version: 2.0.1(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
+        specifier: ^2.0.2
+        version: 2.0.2(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
       '@meteora-ag/dlmm':
-        specifier: ^2.0.1
-        version: 2.0.1(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
+        specifier: ^2.0.2-rc.0
+        version: 2.0.2-rc.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
       '@meteora-ag/dlmm-pro-sdk':
-        specifier: ^0.3.1
-        version: 0.3.1(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
+        specifier: ^0.3.2-rc.0
+        version: 0.3.2-rc.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
       '@solana-program/system':
         specifier: ^0.16.0
         version: 0.16.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))
@@ -421,18 +421,18 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@meteora-ag/cp-amm-sdk@2.0.1':
-    resolution: {integrity: sha512-Wt2j8V6cKWBW3aQlPtiqQCWz4LWUmVwBGBbUh7DKohlUkbnw55pg1vyk6liZxsbYFYi15MgXlh9OjhRU9o7yLg==}
+  '@meteora-ag/cp-amm-sdk@2.0.2':
+    resolution: {integrity: sha512-c7DLm95UYunTSWRG/oCXQ/W0DVvW1LcjYhhTjqLKOH3CEnacp7uqNPvQVerf8nR9GVEulzgiGAPLkUw9ifl4Aw==}
     peerDependencies:
       '@solana/kit': ^8.6.0
 
-  '@meteora-ag/dlmm-pro-sdk@0.3.1':
-    resolution: {integrity: sha512-Jj8n1NZNZea9V54E6IeDyijEfffx6WB+WwTfqQ76N+6w6tdTkhRz9/hXCCo46t2agvZmh9QY2f173uw25SPq4A==}
+  '@meteora-ag/dlmm-pro-sdk@0.3.2-rc.0':
+    resolution: {integrity: sha512-cybMq11U45m4JFp0Tw/Wrpp4IXJgHSXPyUU/C+XoA9kS62svKkxXuSf6axDiM0OjVoQyE59HaiuBYOmDR67xhg==}
     peerDependencies:
       '@solana/kit': ^8.6.0
 
-  '@meteora-ag/dlmm@2.0.1':
-    resolution: {integrity: sha512-z7xqXGK0mhNZO8uLXLN2OFSHK2Roe+3Hm+B6hFqTUaaiu7elnVcrgozrffvstx711Aj3SqzRXqlYKMDZUAM1Sg==}
+  '@meteora-ag/dlmm@2.0.2-rc.0':
+    resolution: {integrity: sha512-mwBkQqk7bn/DpplGmHno6noXlx4syjVCyNwBMS0TUrE1hPohx3ZSmUx7XlGjFKQEGyPaMii7oknPou3+DwQSOg==}
     peerDependencies:
       '@solana/kit': ^8.6.0
 
@@ -1837,8 +1837,8 @@ packages:
     engines: {node: '>=8'}
     hasBin: true
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2096,7 +2096,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@meteora-ag/cp-amm-sdk@2.0.1(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))':
+  '@meteora-ag/cp-amm-sdk@2.0.2(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))':
     dependencies:
       '@solana-program/system': 0.16.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))
       '@solana-program/token-2022': 0.20.2(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
@@ -2106,7 +2106,7 @@ snapshots:
       - '@solana/sysvars'
       - '@solana/zk-sdk'
 
-  '@meteora-ag/dlmm-pro-sdk@0.3.1(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))':
+  '@meteora-ag/dlmm-pro-sdk@0.3.2-rc.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))':
     dependencies:
       '@solana-program/system': 0.16.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))
       '@solana-program/token-2022': 0.20.2(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
@@ -2116,7 +2116,7 @@ snapshots:
       - '@solana/sysvars'
       - '@solana/zk-sdk'
 
-  '@meteora-ag/dlmm@2.0.1(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))':
+  '@meteora-ag/dlmm@2.0.2-rc.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))':
     dependencies:
       '@solana-program/system': 0.16.0(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))
       '@solana-program/token-2022': 0.20.2(@solana/kit@8.7.0(bufferutil@4.1.0)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3)(utf-8-validate@6.0.6))(@solana/sysvars@8.7.0(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.3))
@@ -2622,7 +2622,7 @@ snapshots:
       '@solana/functional': 8.7.0(typescript@5.9.3)
       '@solana/rpc-subscriptions-spec': 8.7.0(typescript@5.9.3)
       '@solana/subscribable': 8.7.0(typescript@5.9.3)
-      ws: 8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6)
+      ws: 8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6)
     optionalDependencies:
       typescript: 5.9.3
     transitivePeerDependencies:
@@ -3465,7 +3465,7 @@ snapshots:
       siginfo: 2.0.0
       stackback: 0.0.2
 
-  ws@8.23.1(bufferutil@4.1.0)(utf-8-validate@6.0.6):
+  ws@8.23.4(bufferutil@4.1.0)(utf-8-validate@6.0.6):
     optionalDependencies:
       bufferutil: 4.1.0
       utf-8-validate: 6.0.6

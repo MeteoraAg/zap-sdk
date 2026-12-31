@@ -38,6 +38,19 @@ export async function getTokenProgramFromMint(
   }
 }
 
+/**
+ * Whether `programAddress` owns `account`. An address without an initialized account can exist too,
+ * and then belongs to the System program.
+ */
+export async function isAccountOwnedBy(
+  rpc: ZapRpc,
+  account: Address,
+  programAddress: Address,
+): Promise<boolean> {
+  const info = await fetchEncodedAccount(rpc, account);
+  return info.exists && info.programAddress === programAddress;
+}
+
 export function convertLamportsToUiAmount(
   amount: Decimal,
   decimals: number,

@@ -8,7 +8,11 @@ import {
 } from "@solana/kit";
 import { LiteSVM } from "litesvm";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
-import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token-2022";
+import {
+  getTransferCheckedInstruction,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
 import {
   BaseFeeMode,
   CollectFeeMode,
@@ -42,6 +46,7 @@ import {
 import { signAndSendTransaction } from "./svm";
 import {
   getAssociatedTokenAddress,
+  getOrCreateAta,
   getTokenBalance,
   getTokenProgram,
 } from "./token";
@@ -99,6 +104,7 @@ export async function createDammV2Pool(params: {
   liquidity?: bigint;
   collectFeeMode?: CollectFeeMode;
   compoundingFeeBps?: number;
+  positionNftMint?: KeyPairSigner;
 }): Promise<Address> {
   const { svm, creator, tokenAMint, tokenBMint } = params;
 
@@ -116,7 +122,7 @@ export async function createDammV2Pool(params: {
 
   const instruction = await getInitializeCustomizablePoolInstructionAsync({
     creator: creator.address,
-    positionNftMint: await generateKeyPairSigner(),
+    positionNftMint: params.positionNftMint ?? (await generateKeyPairSigner()),
     payer: creator,
     pool,
     tokenAMint,
@@ -373,6 +379,36 @@ export async function createPosition(
 
   await signAndSendTransaction(svm, [instruction], user);
   return { position, positionNftMint };
+}
+
+// Moves the position NFT to the associated token account of `to`, as a wallet would.
+export async function transferPositionNft(
+  svm: LiteSVM,
+  from: KeyPairSigner,
+  positionNftMint: Address,
+  to: Address,
+): Promise<void> {
+  const destination = await getOrCreateAta(
+    svm,
+    from,
+    positionNftMint,
+    to,
+    TOKEN_2022_PROGRAM_ADDRESS,
+  );
+  await signAndSendTransaction(
+    svm,
+    [
+      getTransferCheckedInstruction({
+        source: await derivePositionNftAccount(positionNftMint),
+        mint: positionNftMint,
+        destination,
+        authority: from,
+        amount: 1n,
+        decimals: 0,
+      }),
+    ],
+    from,
+  );
 }
 
 // Create a pool, add liquidity for `user`, and build (but not send) the remove-liquidity instruction,

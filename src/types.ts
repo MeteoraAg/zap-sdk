@@ -53,6 +53,8 @@ export type ZapConfig = {
   jupiterApiKey?: string;
   /** Defaults to `JupiterApiVersion.V2`. */
   jupiterApiVersion?: JupiterApiVersion;
+  /** Leaves Jupiter out of the quotes, for a cluster it has no routes on, such as devnet. */
+  disableJupiter?: boolean;
 };
 
 ///// ZAPOUT TYPES /////
@@ -206,6 +208,8 @@ export interface JupiterInstructionLayout {
   amountInOffset: (dataLength: number) => number;
   /** Index of the user transfer authority in the instruction accounts */
   userTransferAuthorityIndex: number;
+  /** Indexes of the token accounts that can receive the output. An optional one that is not set holds the Jupiter program */
+  destinationTokenAccountIndexes: number[];
 }
 
 export interface JupiterBlockhashWithMetadata {
@@ -430,6 +434,7 @@ export interface EstimateDlmmDirectSwapParams {
   minDeltaId: number;
   maxDeltaId: number;
   strategy: StrategyType;
+  favorXInActiveId?: boolean;
   singleSided?: DlmmSingleSided;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.
@@ -474,6 +479,7 @@ export interface EstimateDlmmRebalanceSwapParams {
   maxDeltaId: number;
   swapSlippageBps: number;
   strategy: StrategyType;
+  favorXInActiveId?: boolean;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.
    * The helper sends its slippage argument as `slippageBps`, and these parameters override it.
@@ -489,7 +495,6 @@ export interface DlmmDirectRebalanceEstimateContext {
   minDeltaId: number;
   maxDeltaId: number;
   strategy: StrategyType;
-  singleSided?: DlmmSingleSided;
 }
 
 export interface DlmmDirectRebalanceEstimate {
@@ -508,6 +513,7 @@ export interface EstimateDlmmIndirectSwapParams {
   minDeltaId: number;
   maxDeltaId: number;
   strategy: StrategyType;
+  favorXInActiveId?: boolean;
   singleSided?: DlmmSingleSided;
   /**
    * Jupiter query parameters for the quotes this helper requests, see `GetJupiterQuoteParams.queryParams`.

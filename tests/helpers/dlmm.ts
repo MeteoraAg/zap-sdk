@@ -15,9 +15,11 @@ import DLMM, {
   deriveCustomizablePermissionlessLbPair,
   deriveEventAuthority,
   deriveTokenBadge,
+  FunctionType,
   getAddLiquidityByStrategy2Instruction,
   getBinArrayAccountMetasCoverage,
   getBinArrayIndexesCoverage,
+  getLbPairEncoder,
   getInitializeBinArrayInstructionAsync,
   getInitializeCustomizablePermissionlessLbPair2InstructionAsync,
   getInitializePositionInstruction,
@@ -25,15 +27,18 @@ import DLMM, {
   getTokenBadgeEncoder,
   LB_CLMM_PROGRAM_ADDRESS,
   MAX_BIN_ARRAY_SIZE,
+  NATIVE_MINT,
   ProgramStrategyType,
   type LbPair,
   type LbPosition,
 } from "@meteora-ag/dlmm";
 
+import { wrapSOLInstruction } from "../../src";
 import { createSvmRpc } from "./rpc";
 import { signAndSendTransaction } from "./svm";
 import {
   getAssociatedTokenAddress,
+  getOrCreateAta,
   getTokenBalance,
   getTokenProgram,
 } from "./token";
@@ -213,6 +218,8 @@ export async function createDlmmPositionAndAddLiquidity(
 
   const positionKP = await generateKeyPairSigner();
   const eventAuthority = await getDlmmEventAuthority();
+  const tokenXProgram = getTokenProgram(svm, lbPairState.tokenXMint);
+  const tokenYProgram = getTokenProgram(svm, lbPairState.tokenYMint);
 
   const createPositionIx = getInitializePositionInstruction({
     payer: user,
@@ -238,18 +245,20 @@ export async function createDlmmPositionAndAddLiquidity(
     userTokenX: await getAssociatedTokenAddress(
       lbPairState.tokenXMint,
       user.address,
+      tokenXProgram,
     ),
     userTokenY: await getAssociatedTokenAddress(
       lbPairState.tokenYMint,
       user.address,
+      tokenYProgram,
     ),
     reserveX: lbPairState.reserveX,
     reserveY: lbPairState.reserveY,
     tokenXMint: lbPairState.tokenXMint,
     tokenYMint: lbPairState.tokenYMint,
     sender: user,
-    tokenXProgram: TOKEN_PROGRAM_ADDRESS,
-    tokenYProgram: TOKEN_PROGRAM_ADDRESS,
+    tokenXProgram,
+    tokenYProgram,
     eventAuthority,
     program: LB_CLMM_PROGRAM_ADDRESS,
     liquidityParameter: {
@@ -373,6 +382,48 @@ export async function createSeededDlmmPool(
   return lbPair;
 }
 
+// Creates a pool whose only bin arrays are the ones of `seedRange`, which `admin` fills.
+export async function createDlmmPoolWithRange(
+  svm: LiteSVM,
+  admin: KeyPairSigner,
+  tokenXMint: Address,
+  tokenYMint: Address,
+  activeId: number,
+  seedRange: { lowerBinId: number; upperBinId: number },
+  seedAmount: bigint = DLMM_SEED_LIQUIDITY_AMOUNT,
+): Promise<Address> {
+  const lbPair = await createDlmmPool({
+    svm,
+    creator: admin,
+    tokenXMint,
+    tokenYMint,
+    activeId,
+  });
+  svm.warpToSlot(svm.getClock().slot + 1n);
+  await createDlmmPositionAndAddLiquidity(
+    svm,
+    admin,
+    lbPair,
+    seedAmount,
+    seedAmount,
+    seedRange,
+  );
+  return lbPair;
+}
+
+export async function dlmmBinArrayExists(
+  svm: LiteSVM,
+  lbPair: Address,
+  index: bigint,
+): Promise<boolean> {
+  const [binArray] = await deriveBinArray(
+    lbPair,
+    index,
+    LB_CLMM_PROGRAM_ADDRESS,
+  );
+  return svm.getAccount(binArray).exists;
+}
+
 export async function getDlmmPosition(
   svm: LiteSVM,
   lbPair: Address,
@@ -467,4 +518,62 @@ export async function swapDlmm(
   });
 
   await signAndSendTransaction(svm, instructions, user);
+}
+
+// Gives the pool a reward of `amount` of SOL that has run in full. The program no longer creates rewards,
+// but it still pays the ones that exist.
+export async function addDlmmSolReward(
+  svm: LiteSVM,
+  funder: KeyPairSigner,
+  lbPair: Address,
+  amount: bigint,
+): Promise<void> {
+  const vault = await getOrCreateAta(
+    svm,
+    funder,
+    NATIVE_MINT,
+    lbPair,
+    TOKEN_PROGRAM_ADDRESS,
+  );
+  await signAndSendTransaction(
+    svm,
+    wrapSOLInstruction(funder, vault, amount),
+    funder,
+  );
+
+  const clock = svm.getClock();
+  const start = clock.unixTimestamp;
+  const duration = 100n;
+  const account = svm.getAccount(lbPair);
+  if (!account.exists) throw new Error(`${lbPair} not found`);
+  const lbPairState = getLbPair(svm, lbPair);
+  const [reward, ...otherRewards] = lbPairState.rewardInfos;
+  svm.setAccount({
+    ...account,
+    data: new Uint8Array(
+      getLbPairEncoder().encode({
+        ...lbPairState,
+        parameters: {
+          ...lbPairState.parameters,
+          functionType: FunctionType.LiquidityMining,
+        },
+        rewardInfos: [
+          {
+            ...reward,
+            mint: NATIVE_MINT,
+            vault,
+            funder: funder.address,
+            rewardDuration: duration,
+            rewardDurationEnd: start + duration,
+            rewardRate: (amount << 64n) / duration,
+            lastUpdateTime: start,
+          },
+          ...otherRewards,
+        ],
+      }),
+    ),
+  });
+
+  clock.unixTimestamp = start + duration;
+  svm.setClock(clock);
 }

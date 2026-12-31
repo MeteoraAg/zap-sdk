@@ -1,5 +1,8 @@
-import { CpAmm, getTokenDecimals } from "@meteora-ag/cp-amm-sdk";
+import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import { readClock } from "@meteora-ag/dlmm-pro-sdk";
+import { fetchMint } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
+import { MIN_DEPOSIT_UNITS } from "../../constants";
 import { getJupiterQuote } from "../jupiter";
 import { GetJupAndDammV2QuotesParams, JupiterQuoteResponse } from "../../types";
 import {
@@ -80,6 +83,38 @@ export function calculateIndirectPoolSwapAmount(
   );
 }
 
+/** The input that buys `MIN_DEPOSIT_UNITS` of the output at the price of `quote`. */
+export function getMinSwapAmount({
+  inAmount,
+  outAmount,
+}: JupiterQuoteResponse): bigint {
+  // The quote for a cheap input token can round to 0
+  return (
+    (MIN_DEPOSIT_UNITS * BigInt(inAmount)) / (BigInt(outAmount) || 1n) + 1n
+  );
+}
+
+/**
+ * Limits `swapAmount`, the part of `amount` that goes to one token, so that both tokens get
+ * something. A pool inside its price range takes at least one unit of each, and the share of one
+ * rounds to 0 when the price is close to the end of the range.
+ */
+export function limitSwapAmount(
+  swapAmount: bigint,
+  amount: bigint,
+  minSwapAmount: bigint,
+  minRest: bigint,
+): bigint {
+  const maxSwapAmount = amount - minRest;
+  if (maxSwapAmount < minSwapAmount) {
+    return swapAmount;
+  }
+  if (swapAmount < minSwapAmount) {
+    return minSwapAmount;
+  }
+  return swapAmount > maxSwapAmount ? maxSwapAmount : swapAmount;
+}
+
 export async function getJupAndDammV2Quotes({
   rpc,
   user,
@@ -102,14 +137,17 @@ export async function getJupAndDammV2Quotes({
   } | null;
   jupiterQuote: JupiterQuoteResponse | null;
 }> {
-  const currentSlot = await rpc.getSlot().send();
-  const currentTime =
-    (await rpc.getBlockTime(currentSlot).send()) ??
-    BigInt(Math.floor(Date.now() / 1000));
+  const outputTokenMint =
+    poolState.tokenAMint === inputTokenMint
+      ? poolState.tokenBMint
+      : poolState.tokenAMint;
+  const [inputMint, outputMint, clock] = await Promise.all([
+    fetchMint(rpc, inputTokenMint),
+    fetchMint(rpc, outputTokenMint),
+    readClock(rpc),
+  ]);
   const dammV2 = new CpAmm(rpc);
-
-  const inputTokenDecimal = await getTokenDecimals(rpc, inputTokenMint);
-  const ONE_TOKEN = 10n ** BigInt(inputTokenDecimal);
+  const ONE_TOKEN = 10n ** BigInt(inputMint.data.decimals);
 
   let dammV2Quote = null;
   try {
@@ -118,8 +156,10 @@ export async function getJupAndDammV2Quotes({
       inputTokenMint,
       slippage: dammV2SlippageBps,
       poolState,
-      currentSlot,
-      currentTime,
+      currentSlot: clock.slot,
+      currentTime: clock.timestamp,
+      inputTokenInfo: { mint: inputMint, currentEpoch: clock.epoch },
+      outputTokenInfo: { mint: outputMint, currentEpoch: clock.epoch },
       tokenADecimal,
       tokenBDecimal,
     });
@@ -127,11 +167,6 @@ export async function getJupAndDammV2Quotes({
     // dammV2 quote can fail, for example if the pool has no liquidity
     console.error("Error getting DAMM v2 quote:", error);
   }
-
-  const outputTokenMint =
-    poolState.tokenAMint === inputTokenMint
-      ? poolState.tokenBMint
-      : poolState.tokenAMint;
 
   const jupiterQuote = await getJupiterQuote(
     {

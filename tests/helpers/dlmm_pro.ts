@@ -1,5 +1,6 @@
 import {
   generateKeyPairSigner,
+  getAddressEncoder,
   lamports,
   type Address,
   type Instruction,
@@ -7,6 +8,7 @@ import {
 } from "@solana/kit";
 import { LiteSVM } from "litesvm";
 import {
+  ACCESS_REGISTRY_PROGRAM_ADDRESS,
   ActivationType,
   BaseFeeMode,
   CollectFeeMode,
@@ -20,6 +22,7 @@ import {
   deriveOperator,
   derivePosition,
   deriveStaticConfig,
+  deriveTokenBadge,
   encodeFixedBaseFeeData,
   getAmountsFromLiquidity,
   getCreateStaticConfigInstructionAsync,
@@ -99,11 +102,38 @@ async function setDlmmProOperator(
   });
 }
 
+// DLMM Pro only takes a mint with a transfer hook when it has a token badge.
+export async function createDlmmProTokenBadge(
+  svm: LiteSVM,
+  tokenMint: Address,
+): Promise<Address> {
+  const tokenBadge = await deriveTokenBadge(tokenMint);
+  // discriminator, mint and padding
+  const data = new Uint8Array([
+    ...[116, 219, 204, 229, 249, 116, 255, 150],
+    ...getAddressEncoder().encode(tokenMint),
+    ...new Uint8Array(32),
+  ]);
+  const space = BigInt(data.length);
+  svm.setAccount({
+    address: tokenBadge,
+    data,
+    executable: false,
+    lamports: lamports(svm.minimumBalanceForRentExemption(space)),
+    programAddress: ACCESS_REGISTRY_PROGRAM_ADDRESS,
+    space,
+  });
+  return tokenBadge;
+}
+
+type DlmmProTokenBadges = { tokenBadgeX?: Address; tokenBadgeY?: Address };
+
 export async function createDlmmProPool(
   svm: LiteSVM,
   creator: KeyPairSigner,
   tokenXMint: Address,
   tokenYMint: Address,
+  tokenBadges: DlmmProTokenBadges = {},
 ): Promise<Address> {
   const client = createDlmmProClient(svm);
   await setDlmmProOperator(svm, creator.address, [
@@ -144,6 +174,7 @@ export async function createDlmmProPool(
       creator: creator.address,
       payer: creator,
       initialSqrtPrice: DLMM_PRO_INIT_SQRT_PRICE,
+      ...tokenBadges,
     });
   await signAndSendTransaction(svm, instructions, creator);
 
@@ -200,8 +231,15 @@ export async function createSeededDlmmProPool(
   admin: KeyPairSigner,
   tokenXMint: Address,
   tokenYMint: Address,
+  tokenBadges?: DlmmProTokenBadges,
 ): Promise<Address> {
-  const pool = await createDlmmProPool(svm, admin, tokenXMint, tokenYMint);
+  const pool = await createDlmmProPool(
+    svm,
+    admin,
+    tokenXMint,
+    tokenYMint,
+    tokenBadges,
+  );
   await openDlmmProPositionAndAddLiquidity(
     svm,
     admin,

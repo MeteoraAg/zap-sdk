@@ -159,6 +159,15 @@ describe("Crossed limit order DLMM Pro", () => {
       expect((await balance(tokenYMint, user)) === preY).toBe(true);
     });
 
+    it("ask past the pool's own bitmap creates the bitmap extension", async () => {
+      const order = { pool, isAskSide: true, amount: 1000000000n };
+
+      for (const tickId of [80000, 90000]) {
+        const { event } = await sendOrder({ ...order, tickId }, user);
+        expect(event.status).toBe(CrossedLimitOrderStatus.OrderPlaced);
+      }
+    });
+
     it("ask smaller than the liquidity before its tick - fills entirely and places no order", async () => {
       const amount = 1000000000n;
 

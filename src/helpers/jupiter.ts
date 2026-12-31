@@ -4,6 +4,7 @@ import {
   fetchAddressesForLookupTables,
   getBase16Decoder,
   getBase64Encoder,
+  getU64Decoder,
   upgradeRoleToSigner,
   type AccountMeta,
   type AccountSignerMeta,
@@ -16,8 +17,14 @@ import {
   type TransactionSigner,
 } from "@solana/kit";
 import {
+  findAssociatedTokenPda,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token-2022";
+import {
   DEFAULT_JUPITER_API_URL,
   DEFAULT_JUPITER_API_VERSION,
+  JUP_V6_PROGRAM_ADDRESS,
   JUPITER_INSTRUCTION_LAYOUTS,
 } from "../constants";
 import {
@@ -85,6 +92,46 @@ function isJupiterSwapInstructionForUser(
   return authority?.pubkey === user;
 }
 
+/**
+ * Throws unless the swap instruction calls Jupiter for `user` and pays `outputMint` to the
+ * associated token account of `user`. The API that built it is configurable and not trusted.
+ */
+export async function assertJupiterSwapPaysUser(
+  swapInstruction: JupiterInstruction,
+  user: Address,
+  outputMint: Address,
+): Promise<void> {
+  if (swapInstruction.programId !== JUP_V6_PROGRAM_ADDRESS) {
+    throw new Error(
+      `Jupiter swap instruction calls ${swapInstruction.programId}, not Jupiter`,
+    );
+  }
+  if (!isJupiterSwapInstructionForUser(swapInstruction, user)) {
+    throw new Error(`Jupiter swap instruction is not built for ${user}`);
+  }
+
+  const { destinationTokenAccountIndexes } = getJupiterInstructionLayout(
+    getBase64Encoder().encode(swapInstruction.data),
+  );
+  const associatedTokenAccounts = await Promise.all(
+    [TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS].map((tokenProgram) =>
+      findAssociatedTokenPda({ mint: outputMint, owner: user, tokenProgram }),
+    ),
+  );
+  const allowed: string[] = [
+    JUP_V6_PROGRAM_ADDRESS,
+    ...associatedTokenAccounts.map(([account]) => account),
+  ];
+  for (const index of destinationTokenAccountIndexes) {
+    const destination = swapInstruction.accounts[index]?.pubkey;
+    if (!allowed.includes(destination)) {
+      throw new Error(
+        `Jupiter swap instruction pays ${destination}, not the associated token account of ${user}`,
+      );
+    }
+  }
+}
+
 function jupiterHeaders(apiKey: string, json: boolean): Record<string, string> {
   return {
     Accept: "application/json",
@@ -104,27 +151,42 @@ function toSearchParams(params: GetJupiterQuoteParams): URLSearchParams {
   return searchParams;
 }
 
+async function fetchJupiterQuote<T extends JupiterQuoteResponse>(
+  url: string,
+  apiKey: string,
+): Promise<T | null> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "GET",
+      headers: jupiterHeaders(apiKey, false),
+    });
+  } catch (error) {
+    throw new Error("Jupiter quote failed to fetch");
+  }
+
+  // Jupiter answers with a 400 when it has no route for the swap
+  if (response.status === 400) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(
+      `Jupiter quote failed (${response.status}): ${await response.text()}`,
+    );
+  }
+
+  return (await response.json()) as T;
+}
+
 async function fetchJupiterQuoteV1(
   params: GetJupiterQuoteParams,
   config?: ZapConfig,
 ): Promise<JupiterQuoteResponse | null> {
   const { url: baseUrl, apiKey } = resolveJupiterConfig(config);
-  const url = `${baseUrl}/swap/v1/quote?${toSearchParams(params).toString()}`;
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: jupiterHeaders(apiKey, false),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    return (await response.json()) as JupiterQuoteResponse;
-  } catch (error) {
-    return null;
-  }
+  return fetchJupiterQuote(
+    `${baseUrl}/swap/v1/quote?${toSearchParams(params).toString()}`,
+    apiKey,
+  );
 }
 
 async function fetchJupiterBuildV2(
@@ -134,22 +196,10 @@ async function fetchJupiterBuildV2(
   const { url: baseUrl, apiKey } = resolveJupiterConfig(config);
   const searchParams = toSearchParams(params);
   searchParams.set("taker", params.user);
-  const url = `${baseUrl}/swap/v2/build?${searchParams.toString()}`;
-
-  try {
-    const response = await fetch(url, {
-      method: "GET",
-      headers: jupiterHeaders(apiKey, false),
-    });
-
-    if (!response.ok) {
-      return null;
-    }
-
-    return (await response.json()) as JupiterBuildResponse;
-  } catch (error) {
-    return null;
-  }
+  return fetchJupiterQuote(
+    `${baseUrl}/swap/v2/build?${searchParams.toString()}`,
+    apiKey,
+  );
 }
 
 /**
@@ -157,7 +207,8 @@ async function fetchJupiterBuildV2(
  * - v1: `GET /swap/v1/quote`, returns the quote only.
  * - v2: `GET /swap/v2/build`, returns the quote together with the swap instructions built for `params.user`
  *   (a `JupiterBuildResponse`), so no second request is needed for the swap.
- * Returns null when the request fails.
+ * Returns null when Jupiter has no route for the swap or `config.disableJupiter` is set. Throws when
+ * the request fails, for example because of a rate limit.
  *
  * `params.queryParams` is forwarded to Jupiter as-is, and Jupiter uses its own default for every
  * parameter not given. A low `maxAccounts` can give a much thinner route than a Jupiter UI quote.
@@ -170,6 +221,9 @@ export async function getJupiterQuote(
   params: GetJupiterQuoteParams,
   config?: ZapConfig,
 ): Promise<JupiterQuoteResponse | null> {
+  if (config?.disableJupiter) {
+    return null;
+  }
   const { version } = resolveJupiterConfig(config);
   if (version === JupiterApiVersion.V1) {
     return fetchJupiterQuoteV1(params, config);
@@ -190,22 +244,22 @@ async function fetchJupiterSwapInstructionV1(
     quoteResponse,
   };
 
-  let response = null;
+  let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
       headers: jupiterHeaders(apiKey, true),
       body: JSON.stringify(requestBody),
     });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Jupiter swap instruction failed (${response.status}): ${errorText}`,
-      );
-    }
   } catch (error) {
     throw new Error(`Jupiter swap instruction failed to fetch`);
+  }
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(
+      `Jupiter swap instruction failed (${response.status}): ${errorText}`,
+    );
   }
 
   return (await response.json()) as JupiterSwapInstructionResponse;
@@ -325,7 +379,9 @@ export function getJupiterCreateAtaInstructions(
  * Otherwise a new quote is fetched with `slippageBps`, which `jupiterQuoteOptions` can override.
  * `setupInstructions` holds all of Jupiter's setup instructions. Their token account create instructions must run
  * before the swap. The rest wrap SOL, which the zap does itself.
- * Throws when the quote does not match the swap, or when the quote, swap instruction or lookup tables cannot be fetched.
+ * Throws when the quote or the swap instruction does not match the swap, when the instruction pays
+ * another account than the associated token account of `user`, or when the quote, swap instruction or
+ * lookup tables cannot be fetched.
  */
 export async function buildJupiterSwapTransaction(
   rpc: ZapRpc,
@@ -376,10 +432,26 @@ export async function buildJupiterSwapTransaction(
     quoteResponse,
     config,
   );
+  await assertJupiterSwapPaysUser(
+    swapInstructionResponse.swapInstruction,
+    user.address,
+    outputMint,
+  );
   const instruction = toInstruction(
     swapInstructionResponse.swapInstruction,
     user,
   );
+  const amountIn = getU64Decoder().decode(
+    instruction.data,
+    getJupiterInstructionLayout(instruction.data).amountInOffset(
+      instruction.data.length,
+    ),
+  );
+  if (amountIn !== amount) {
+    throw new Error(
+      `Jupiter swap instruction swaps ${amountIn}, not the ${amount} asked for`,
+    );
+  }
   const setupInstructions = swapInstructionResponse.setupInstructions.map(
     (setupInstruction) => toInstruction(setupInstruction, user),
   );
