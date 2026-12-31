@@ -193,8 +193,6 @@ export async function getDammV2SwapLeg(
   user: Address,
   userTokenInAccount: Address,
   userTokenOutAccount: Address,
-  tokenAProgram: Address = TOKEN_PROGRAM_ADDRESS,
-  tokenBProgram: Address = TOKEN_PROGRAM_ADDRESS,
 ): Promise<JupiterSwapLeg> {
   const poolState = getDammV2Pool(svm, pool);
 
@@ -209,8 +207,8 @@ export async function getDammV2SwapLeg(
     readonly(poolState.tokenAMint),
     readonly(poolState.tokenBMint),
     signer(user),
-    readonly(tokenAProgram),
-    readonly(tokenBProgram),
+    readonly(getTokenProgram(svm, poolState.tokenAMint)),
+    readonly(getTokenProgram(svm, poolState.tokenBMint)),
     readonly(DAMM_V2_PROGRAM_ADDRESS),
     readonly(await deriveDammV2EventAuthority()),
     readonly(DAMM_V2_PROGRAM_ADDRESS),

@@ -108,6 +108,7 @@ import {
   DLMM_PROGRAM_ADDRESS,
   JUP_V6_PROGRAM_ADDRESS,
   MEMO_PROGRAM_ADDRESS,
+  MIN_DEPOSIT_UNITS,
 } from "./constants";
 import {
   type CollectFeeMode,
@@ -158,7 +159,6 @@ import {
   getExtendMaxAmountTransfer,
   getMinSwapAmount,
   limitSwapAmount,
-  MIN_DEPOSIT_UNITS,
 } from "./helpers/zapin";
 
 export class Zap {

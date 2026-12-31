@@ -2,6 +2,7 @@ import { CpAmm } from "@meteora-ag/cp-amm-sdk";
 import { readClock } from "@meteora-ag/dlmm-pro-sdk";
 import { fetchMint } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
+import { MIN_DEPOSIT_UNITS } from "../../constants";
 import { getJupiterQuote } from "../jupiter";
 import { GetJupAndDammV2QuotesParams, JupiterQuoteResponse } from "../../types";
 import {
@@ -81,9 +82,6 @@ export function calculateIndirectPoolSwapAmount(
       .toFixed(),
   );
 }
-
-/** One unit for what rounding uses up and one to deposit */
-export const MIN_DEPOSIT_UNITS = 2n;
 
 /** The input that buys `MIN_DEPOSIT_UNITS` of the output at the price of `quote`. */
 export function getMinSwapAmount({

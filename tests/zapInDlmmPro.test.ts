@@ -16,8 +16,10 @@ import {
   sendV0Instructions,
   createSvmRpc,
   createToken,
+  createTransferFeeToken,
   mintToken,
   getTokenBalance,
+  getTokenProgram,
   createDammV2Pool,
   getDammV2Pool,
   createSeededDlmmProPool,
@@ -86,22 +88,25 @@ describe("Zap in DLMM Pro", () => {
     }
   });
 
-  beforeEach(async () => {
+  beforeEach(() => setUp(() => createToken(svm, admin, admin.address, null)));
+
+  async function setUp(createPoolToken: () => Promise<Address>) {
     svm = startSvm();
 
     user = await generateKpAndFund(svm);
     admin = await generateKpAndFund(svm);
 
-    tokenXMint = await createToken(svm, admin, admin.address, null);
-    tokenYMint = await createToken(svm, admin, admin.address, null);
+    tokenXMint = await createPoolToken();
+    tokenYMint = await createPoolToken();
     tokenCMint = await createToken(svm, admin, admin.address, null);
     for (const mint of [tokenXMint, tokenYMint, tokenCMint]) {
-      await mintToken(svm, admin, mint, admin, admin.address);
-      await mintToken(svm, admin, mint, admin, user.address);
+      const tokenProgram = getTokenProgram(svm, mint);
+      await mintToken(svm, admin, mint, admin, admin.address, tokenProgram);
+      await mintToken(svm, admin, mint, admin, user.address, tokenProgram);
     }
 
     pool = await createSeededDlmmProPool(svm, admin, tokenXMint, tokenYMint);
-  });
+  }
 
   function mintOf(side: TokenSide): Address {
     return side === "X" ? tokenXMint : tokenYMint;
@@ -580,26 +585,29 @@ describe("Zap in DLMM Pro", () => {
       expect(unusedY >= 0n && unusedY < postSwapY / 10_000n).toBe(true);
     });
 
-    for (const range of [
-      { tickLowerId: -30, tickUpperId: 0 },
-      { tickLowerId: 0, tickUpperId: 30 },
-    ]) {
-      it(`zap in indirect - a small amount of tokenC into ${range.tickLowerId}..${range.tickUpperId} at the pool price`, async () => {
-        await movePoolPriceInto(range);
-        await mockJupiterRoutes(tokenCMint, [tokenXMint, tokenYMint]);
-        const ranges = [{ ...range, weight: 1 }];
-        const result = await zapInDlmmProIndirect(
-          svm,
-          user,
-          tokenCMint,
-          pool,
-          SMALL_AMOUNT,
-          ranges,
-        );
-        await sendZapIn(result);
+    for (const feeBps of [0, 100]) {
+      for (const range of [
+        { tickLowerId: -30, tickUpperId: 0 },
+        { tickLowerId: 0, tickUpperId: 30 },
+      ]) {
+        it(`zap in indirect - a small amount of tokenC into ${range.tickLowerId}..${range.tickUpperId} at the pool price, with a transfer fee of ${feeBps} bps`, async () => {
+          await setUp(() => createTransferFeeToken(svm, admin, feeBps));
+          await movePoolPriceInto(range);
+          await mockJupiterRoutes(tokenCMint, [tokenXMint, tokenYMint]);
+          const ranges = [{ ...range, weight: 1 }];
+          const result = await zapInDlmmProIndirect(
+            svm,
+            user,
+            tokenCMint,
+            pool,
+            SMALL_AMOUNT,
+            ranges,
+          );
+          await sendZapIn(result);
 
-        await expectPosition(result.nftMint.address, ranges);
-      });
+          await expectPosition(result.nftMint.address, ranges);
+        });
+      }
     }
 
     it("zap in indirect - tokenC into a single-sided tokenX position", async () => {

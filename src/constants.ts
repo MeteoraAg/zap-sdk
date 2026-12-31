@@ -100,3 +100,8 @@ export const AMOUNT_IN_DLMM_PRO_OFFSET = 8;
 
 export const DEFAULT_JUPITER_API_URL = "https://api.jup.ag";
 export const DEFAULT_JUPITER_API_VERSION = JupiterApiVersion.V2;
+
+// The least a zap plans for each token its position takes: one unit to deposit, one for the rounding
+// of the swap and up to three for Token 2022 transfer fees, which take at least one unit each into
+// the swap, out of it and into the pool.
+export const MIN_DEPOSIT_UNITS = 5n;

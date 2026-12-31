@@ -24,6 +24,7 @@ import {
   type EstimateDlmmProIndirectSwapParams,
   type ZapRpc,
 } from "../../types";
+import { MIN_DEPOSIT_UNITS } from "../../constants";
 import { getJupiterQuote } from "../jupiter";
 
 const Q128 = 1n << 128n;
@@ -126,8 +127,8 @@ type SplitSide = { need: bigint; cost: bigint; out: bigint };
 
 /**
  * The part of `amount` to spend on `side`, so that both parts buy the tokens in the ratio the
- * ranges take them. Each side first gets what rounding uses up, one unit for every range and one
- * for the swap, and one unit to deposit.
+ * ranges take them. Each side first gets `MIN_DEPOSIT_UNITS`, and one unit for every range, which
+ * rounds its deposit up.
  */
 function getSplit(
   ranges: DlmmProPositionRangeParameters[],
@@ -139,7 +140,9 @@ function getSplit(
     return side.need === 0n ? 0n : amount;
   }
   const getReserve = ({ cost, out }: SplitSide) =>
-    out === 0n ? amount : ((BigInt(ranges.length) + 2n) * cost) / out + 1n;
+    out === 0n
+      ? amount
+      : ((BigInt(ranges.length) + MIN_DEPOSIT_UNITS) * cost) / out + 1n;
   const reserve = getReserve(side);
   const rest = amount - reserve - getReserve(otherSide);
   const share = side.need * side.cost * otherSide.out;
