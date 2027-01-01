@@ -1,6 +1,6 @@
 {
   "name": "@meteora-ag/zap-sdk",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "description": "A Typescript SDK for interacting with the Zap program on Meteora.",
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
@@ -61,9 +61,9 @@
     "@solana/kit": "^8.6.0"
   },
   "dependencies": {
-    "@meteora-ag/cp-amm-sdk": "^2.0.2",
+    "@meteora-ag/cp-amm-sdk": "^2.0.3",
     "@meteora-ag/dlmm": "^2.0.2",
-    "@meteora-ag/dlmm-pro-sdk": "^0.3.2",
+    "@meteora-ag/dlmm-pro-sdk": "^0.3.3",
     "@solana-program/system": "^0.16.0",
     "@solana-program/token-2022": "^0.20.2",
     "decimal.js": "^10.6.0"
