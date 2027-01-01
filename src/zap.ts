@@ -111,15 +111,11 @@ import {
   MIN_DEPOSIT_UNITS,
 } from "./constants";
 import {
-  type CollectFeeMode,
   derivePositionAddress,
   derivePositionNftAccount,
-  getAmountAFromLiquidityDelta,
-  getAmountBFromLiquidityDelta,
   getAmountWithSlippage,
   getTokenDecimals,
   getTokenProgram,
-  Rounding,
   SwapMode,
 } from "@meteora-ag/cp-amm-sdk";
 import {
@@ -158,6 +154,7 @@ import {
   calculateIndirectPoolSwapAmount,
   getExtendMaxAmountTransfer,
   getMinSwapAmount,
+  getPoolBalances,
   limitSwapAmount,
 } from "./helpers/zapin";
 
@@ -723,28 +720,7 @@ export class Zap {
     const inputTokenDecimal =
       inputTokenMint === tokenAMint ? tokenADecimal : tokenBDecimal;
 
-    const collectFeeMode = poolState.collectFeeMode as CollectFeeMode;
-    // Only the ratio of the two balances counts, which does not depend on the liquidity
-    const liquidity = poolState.liquidity || 1n << 128n;
-
-    const poolBalanceTokenA = getAmountAFromLiquidityDelta(
-      poolState.sqrtPrice,
-      poolState.sqrtMaxPrice,
-      liquidity,
-      Rounding.Down,
-      collectFeeMode,
-      poolState.tokenAAmount,
-      poolState.liquidity,
-    );
-    const poolBalanceTokenB = getAmountBFromLiquidityDelta(
-      poolState.sqrtMinPrice,
-      poolState.sqrtPrice,
-      liquidity,
-      Rounding.Down,
-      collectFeeMode,
-      poolState.tokenBAmount,
-      poolState.liquidity,
-    );
+    const [poolBalanceTokenA, poolBalanceTokenB] = getPoolBalances(poolState);
 
     const isInputTokenA = tokenAMint === inputTokenMint;
     const outputTokenMint = isInputTokenA ? tokenBMint : tokenAMint;
@@ -1026,29 +1002,7 @@ export class Zap {
       cleanUpInstructions.push(await unwrapSOLInstruction(user));
     }
 
-    const collectFeeMode = poolState.collectFeeMode as CollectFeeMode;
-    // Only the ratio of the two balances counts, which does not depend on the liquidity
-    const liquidity = poolState.liquidity || 1n << 128n;
-
-    const poolBalanceTokenA = getAmountAFromLiquidityDelta(
-      poolState.sqrtPrice,
-      poolState.sqrtMaxPrice,
-      liquidity,
-      Rounding.Down,
-      collectFeeMode,
-      poolState.tokenAAmount,
-      poolState.liquidity,
-    );
-
-    const poolBalanceTokenB = getAmountBFromLiquidityDelta(
-      poolState.sqrtMinPrice,
-      poolState.sqrtPrice,
-      liquidity,
-      Rounding.Down,
-      collectFeeMode,
-      poolState.tokenBAmount,
-      poolState.liquidity,
-    );
+    const [poolBalanceTokenA, poolBalanceTokenB] = getPoolBalances(poolState);
 
     const singleSidedA = isSingleSidedA(poolState);
     const singleSidedB = isSingleSidedB(poolState);

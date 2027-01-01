@@ -1,4 +1,13 @@
-import { CpAmm } from "@meteora-ag/cp-amm-sdk";
+import {
+  type CollectFeeMode,
+  CpAmm,
+  getAmountAFromLiquidityDelta,
+  getAmountAFromLiquidityDeltaForConcentratedLiquidity,
+  getAmountBFromLiquidityDelta,
+  getAmountBFromLiquidityDeltaForConcentratedLiquidity,
+  type PoolState,
+  Rounding,
+} from "@meteora-ag/cp-amm-sdk";
 import { readClock } from "@meteora-ag/dlmm-pro-sdk";
 import { fetchMint } from "@solana-program/token-2022";
 import Decimal from "decimal.js";
@@ -9,6 +18,53 @@ import {
   convertUiAmountToLamports,
   convertLamportsToUiAmount,
 } from "../common";
+
+/**
+ * The balances of token A and token B behind the pool's liquidity. A pool without liquidity gets
+ * balances in the ratio that its price needs, which can be larger than a u64.
+ */
+export function getPoolBalances(poolState: PoolState): [bigint, bigint] {
+  const { sqrtPrice, sqrtMinPrice, sqrtMaxPrice, liquidity } = poolState;
+  // Only a concentrated pool can be empty, a compounding pool keeps its dead liquidity
+  if (liquidity === 0n) {
+    const ratioLiquidity = 1n << 128n;
+    return [
+      getAmountAFromLiquidityDeltaForConcentratedLiquidity(
+        sqrtPrice,
+        sqrtMaxPrice,
+        ratioLiquidity,
+        Rounding.Down,
+      ),
+      getAmountBFromLiquidityDeltaForConcentratedLiquidity(
+        sqrtMinPrice,
+        sqrtPrice,
+        ratioLiquidity,
+        Rounding.Down,
+      ),
+    ];
+  }
+  const collectFeeMode = poolState.collectFeeMode as CollectFeeMode;
+  return [
+    getAmountAFromLiquidityDelta(
+      sqrtPrice,
+      sqrtMaxPrice,
+      liquidity,
+      Rounding.Down,
+      collectFeeMode,
+      poolState.tokenAAmount,
+      liquidity,
+    ),
+    getAmountBFromLiquidityDelta(
+      sqrtMinPrice,
+      sqrtPrice,
+      liquidity,
+      Rounding.Down,
+      collectFeeMode,
+      poolState.tokenBAmount,
+      liquidity,
+    ),
+  ];
+}
 
 // SOL is token A
 // (amount - x) / A = x * p / B

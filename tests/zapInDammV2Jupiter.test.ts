@@ -90,13 +90,14 @@ describe("Zap in DAMM V2 with swaps through Jupiter", () => {
       user: user.address,
     });
 
-  async function createEmptyPool(): Promise<Address> {
+  async function createEmptyPool(sqrtPrice: bigint): Promise<Address> {
     const positionNftMint = await generateKeyPairSigner();
     const pool = await createDammV2Pool({
       svm,
       creator: admin,
       tokenAMint,
       tokenBMint,
+      sqrtPrice,
       positionNftMint,
     });
     const instruction = await removeLiquidity(
@@ -162,30 +163,54 @@ describe("Zap in DAMM V2 with swaps through Jupiter", () => {
     );
   }
 
-  it("zap in direct into a pool without liquidity", async () => {
-    const pool = await createEmptyPool();
-    const { position, positionNftMint } = await createPosition(svm, user, pool);
+  // Jupiter gives 0.99 token B for a token A, and the deposit takes both at the price of the pool.
+  describe.each([
+    { price: 0.25, sqrtPrice: Q64 / 2n, swappedShare: 0.2 },
+    { price: 1, sqrtPrice: Q64, swappedShare: 0.5 },
+    { price: 4, sqrtPrice: Q64 * 2n, swappedShare: 0.8 },
+  ])(
+    "a pool without liquidity at a price of $price",
+    ({ sqrtPrice, swappedShare }) => {
+      it("zap in direct", async () => {
+        const pool = await createEmptyPool(sqrtPrice);
+        const { position, positionNftMint } = await createPosition(
+          svm,
+          user,
+          pool,
+        );
 
-    const swapped = await zapInDirect(
-      pool,
-      positionNftMint,
-      tokenAMint,
-      tokenBMint,
-    );
+        const swapped = await zapInDirect(
+          pool,
+          positionNftMint,
+          tokenAMint,
+          tokenBMint,
+        );
 
-    // The price of the pool is 1, in the middle of its range
-    expect(Number(swapped) / Number(ONE_TOKEN)).toBeCloseTo(0.5, 1);
-    expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(true);
-  });
+        expect(Number(swapped) / Number(ONE_TOKEN)).toBeCloseTo(
+          swappedShare,
+          1,
+        );
+        expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(
+          true,
+        );
+      });
 
-  it("zap in indirect into a pool without liquidity", async () => {
-    const pool = await createEmptyPool();
-    const { position, positionNftMint } = await createPosition(svm, user, pool);
+      it("zap in indirect", async () => {
+        const pool = await createEmptyPool(sqrtPrice);
+        const { position, positionNftMint } = await createPosition(
+          svm,
+          user,
+          pool,
+        );
 
-    await zapInIndirect(pool, positionNftMint);
+        await zapInIndirect(pool, positionNftMint);
 
-    expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(true);
-  });
+        expect(getDammV2Position(svm, position).unlockedLiquidity > 0n).toBe(
+          true,
+        );
+      });
+    },
+  );
 
   describe.each([0, 100])("with a transfer fee of %i bps", (feeBps) => {
     beforeEach(async () => {

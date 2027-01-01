@@ -20,6 +20,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Breaking Changes
 
+## [3.1.2] - [PR #53](https://github.com/MeteoraAg/zap-sdk/pull/53)
+
+### Changed
+
+- Bumped the dependencies `@meteora-ag/cp-amm-sdk` to `^2.0.3` and `@meteora-ag/dlmm-pro-sdk` to `^0.3.3`.
+
+### Fixed
+
+- `getZapInDammV2DirectPoolParams` and `getZapInDammV2IndirectPoolParams` work with `@meteora-ag/cp-amm-sdk` 2.0.3 for a pool without liquidity. They threw `Token amount does not fit in a u64` at most prices. New installs of 3.1.1 get that version too.
+
 ## [3.1.1] - [PR #51](https://github.com/MeteoraAg/zap-sdk/pull/51)
 
 ### Added
