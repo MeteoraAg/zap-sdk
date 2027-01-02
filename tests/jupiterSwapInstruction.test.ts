@@ -20,6 +20,7 @@ import {
   getJupiterSwapInstruction,
   JupiterApiVersion,
   type JupiterBuildResponse,
+  type JupiterQueryParams,
   type JupiterQuoteResponse,
 } from "../src";
 import {
@@ -84,6 +85,35 @@ describe.each([JupiterApiVersion.V1, JupiterApiVersion.V2])(
     });
   },
 );
+
+it("requests a v0 swap without attestation unless told otherwise", async () => {
+  const fetch = vi.fn(async (_url: string) => new Response("{}"));
+  vi.stubGlobal("fetch", fetch);
+  const sentParams = async (queryParams?: JupiterQueryParams) => {
+    await getJupiterQuote({
+      inputMint: NATIVE_MINT,
+      outputMint: SYSTEM_PROGRAM_ADDRESS,
+      amount: 1_000n,
+      user: SYSTEM_PROGRAM_ADDRESS,
+      queryParams,
+    });
+    const { searchParams } = new URL(fetch.mock.lastCall![0]);
+    return Object.fromEntries(searchParams);
+  };
+
+  expect(await sentParams()).toMatchObject({
+    transactionVersion: "0",
+    attestFlow: "false",
+  });
+  expect(await sentParams({ transactionVersion: 1 })).toMatchObject({
+    transactionVersion: "1",
+    attestFlow: "false",
+  });
+  expect(await sentParams({ attestFlow: true })).toMatchObject({
+    transactionVersion: "0",
+    attestFlow: "true",
+  });
+});
 
 // Account positions of Jupiter's IDL, tests/fixtures/jupiter.json
 describe.each([

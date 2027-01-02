@@ -609,10 +609,10 @@ const quoteResponse = await getJupiterQuote(
 
 - This function is used to get Jupiter quote from Jupiter API.
 - Any issues with the api you can check out [Jupiter's Build API Documentation](https://developers.jup.ag/docs/swap/build)
-- `queryParams` is forwarded to Jupiter as-is, and nothing else is sent, so Jupiter uses its own default for every parameter not given. Check Jupiter's docs for the parameters each API version accepts. `queryParams` cannot override `inputMint`, `outputMint`, `amount` or `taker`.
+- `queryParams` is forwarded to Jupiter as-is. Under v2, the SDK sends `transactionVersion=0` and `attestFlow=false` unless you pass them, so the quote comes with its lookup tables and also works in a v1 transaction. Jupiter uses its own default for every other parameter not given. Check Jupiter's docs for the parameters each API version accepts. `queryParams` cannot override `inputMint`, `outputMint`, `amount` or `taker`.
 - With a low `maxAccounts` (examples use `40` or `50`), the route is **not** the same as a Jupiter UI quote.
 - `slippageBps` only covers move within the quoted route. It does **not** mean `outAmount` is a fair market vs input. Validate output / impact / simulated balances before signing. See [Jupiter customer support](https://developers.jup.ag/docs/resources/support#customer-support).
-- The zap-in helpers call this helper with their slippage argument as `slippageBps`, plus the Jupiter query parameters in `jupiterQuoteOptions`, which can override it. When `jupiterQuoteOptions` is omitted, they send only `slippageBps`.
+- The zap-in helpers call this helper with their slippage argument as `slippageBps`, plus the Jupiter query parameters in `jupiterQuoteOptions`, which can override it. When `jupiterQuoteOptions` is omitted, they send only `slippageBps` and the defaults above.
 
 ---
 

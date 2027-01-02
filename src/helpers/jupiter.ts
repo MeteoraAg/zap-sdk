@@ -140,6 +140,13 @@ function jupiterHeaders(apiKey: string, json: boolean): Record<string, string> {
   };
 }
 
+// Jupiter only returns lookup tables with a v0 swap. Its attested swaps are other instructions,
+// which the zap does not support.
+const JUPITER_BUILD_DEFAULTS: JupiterQueryParams = {
+  transactionVersion: 0,
+  attestFlow: false,
+};
+
 function toSearchParams(params: GetJupiterQuoteParams): URLSearchParams {
   const searchParams = new URLSearchParams();
   for (const [name, value] of Object.entries(params.queryParams ?? {})) {
@@ -194,7 +201,10 @@ async function fetchJupiterBuildV2(
   config?: ZapConfig,
 ): Promise<JupiterBuildResponse | null> {
   const { url: baseUrl, apiKey } = resolveJupiterConfig(config);
-  const searchParams = toSearchParams(params);
+  const searchParams = toSearchParams({
+    ...params,
+    queryParams: { ...JUPITER_BUILD_DEFAULTS, ...params.queryParams },
+  });
   searchParams.set("taker", params.user);
   return fetchJupiterQuote(
     `${baseUrl}/swap/v2/build?${searchParams.toString()}`,
@@ -210,8 +220,9 @@ async function fetchJupiterBuildV2(
  * Returns null when Jupiter has no route for the swap or `config.disableJupiter` is set. Throws when
  * the request fails, for example because of a rate limit.
  *
- * `params.queryParams` is forwarded to Jupiter as-is, and Jupiter uses its own default for every
- * parameter not given. A low `maxAccounts` can give a much thinner route than a Jupiter UI quote.
+ * `params.queryParams` is forwarded to Jupiter as-is. Under v2, `transactionVersion` defaults to `0`
+ * and `attestFlow` to `false`. Jupiter uses its own default for every other parameter not given.
+ * A low `maxAccounts` can give a much thinner route than a Jupiter UI quote.
  * `slippageBps` only bounds execution against this quote. It does not mean `outAmount` is a fair
  * price for the input size, so validate the output, price impact or simulated token balance
  * changes before sending.

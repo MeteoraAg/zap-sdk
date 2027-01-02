@@ -12,7 +12,7 @@ Zap In is a **multi-step** flow. Intermediate **swap** transactions are Jupiter 
 
 - `simulateTransaction` with no `err` only means the swap will land. It does **not** mean `outAmount` is a reasonable market vs the input size.
 - Jupiter `slippageBps` bounds fill vs **that quote / that route**, not input-vs-output fair value. See [Jupiter customer support](https://developers.jup.ag/docs/resources/support#customer-support).
-- Zap-in helpers send Jupiter their slippage argument plus the Jupiter query parameters you pass in the optional `jupiterQuoteOptions`, and Jupiter uses its own defaults for the rest. A low `maxAccounts` (the examples use `40` or `50`) can return a much thinner route than the Jupiter UI.
+- Zap-in helpers send Jupiter their slippage argument plus the Jupiter query parameters you pass in the optional `jupiterQuoteOptions`. With Jupiter API v2, they also send `transactionVersion=0` and `attestFlow=false` unless you pass your own. Jupiter uses its own defaults for the rest. A low `maxAccounts` (the examples use `40` or `50`) can return a much thinner route than the Jupiter UI.
 - The Meteora **UI** applies extra output-amount / USD / extreme-impact checks. This SDK does not. Examples are starting points for specific pools and sizes, not production-safe defaults for every token.
 
 Before sending: compare quoted output to a reference price, reject extreme impact, simulate **wallet token deltas**, and if the quote is far worse than the Jupiter UI quote, raise `maxAccounts` or skip the zap.

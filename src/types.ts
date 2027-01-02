@@ -131,9 +131,10 @@ export type GetJupiterQuoteParams = {
   user: Address;
   /**
    * Any other Jupiter query parameter, such as `slippageBps` or `maxAccounts`. The SDK forwards them
-   * to Jupiter as-is and sends nothing else, so Jupiter uses its own default for every parameter not
-   * given here. `inputMint`, `outputMint`, `amount` and, under v2, `taker` always come from the fields
-   * above, even when they are also given here.
+   * to Jupiter as-is. Under v2, it sends `transactionVersion=0` and `attestFlow=false` unless they are
+   * given here. Jupiter uses its own default for every other parameter not given. `inputMint`,
+   * `outputMint`, `amount` and, under v2, `taker` always come from the fields above, even when they are
+   * also given here.
    * Jupiter's API docs are the source of truth for the accepted parameters:
    * - v1 `GET /swap/v1/quote`: https://developers.jup.ag/docs/api-reference/swap/v1/quote
    * - v2 `GET /swap/v2/build`: https://developers.jup.ag/docs/api-reference/swap/build
