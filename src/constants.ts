@@ -49,6 +49,13 @@ export const JUP_V6_ROUTE_V2_DISCRIMINATOR = [
 export const JUP_V6_SHARED_ACCOUNTS_ROUTE_V2_DISCRIMINATOR = [
   209, 152, 83, 147, 124, 254, 216, 233,
 ];
+// From Jupiter's on-chain IDL, the fixture does not have them
+export const JUP_V6_ROUTE_WITH_ATTESTATION_DISCRIMINATOR = [
+  160, 117, 44, 52, 220, 77, 81, 64,
+];
+export const JUP_V6_SHARED_ACCOUNTS_ROUTE_WITH_ATTESTATION_DISCRIMINATOR = [
+  37, 46, 249, 126, 201, 162, 56, 202,
+];
 
 const toHex = (discriminator: number[]) =>
   getBase16Decoder().decode(Uint8Array.from(discriminator));
@@ -58,6 +65,7 @@ const toHex = (discriminator: number[]) =>
 // v1 (route, shared_accounts_route): route_plan vec comes first, so amount_in is found from the end:
 //   amount_in(u64) + quoted_out_amount(u64) + slippage_bps(u16) + platform_fee_bps(u8) = 19 bytes.
 // v2 (route_v2, shared_accounts_route_v2): amount_in comes right after the discriminator (and the u8 id for shared).
+// The attested variants are the v2 instructions with Jupiter's signature after the arguments.
 export const JUPITER_INSTRUCTION_LAYOUTS: Record<
   string,
   JupiterInstructionLayout
@@ -87,6 +95,20 @@ export const JUPITER_INSTRUCTION_LAYOUTS: Record<
     amountInOffset: () => 9,
     userTransferAuthorityIndex: 1,
     destinationTokenAccountIndexes: [5],
+  },
+  // route_with_attestation
+  [toHex(JUP_V6_ROUTE_WITH_ATTESTATION_DISCRIMINATOR)]: {
+    amountInOffset: () => 8,
+    userTransferAuthorityIndex: 0,
+    destinationTokenAccountIndexes: [2, 7],
+    isAttested: true,
+  },
+  // shared_accounts_route_with_attestation
+  [toHex(JUP_V6_SHARED_ACCOUNTS_ROUTE_WITH_ATTESTATION_DISCRIMINATOR)]: {
+    amountInOffset: () => 9,
+    userTransferAuthorityIndex: 1,
+    destinationTokenAccountIndexes: [5],
+    isAttested: true,
   },
 };
 

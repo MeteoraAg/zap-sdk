@@ -20,14 +20,18 @@ import {
   getJupiterSwapInstruction,
   JupiterApiVersion,
   type JupiterBuildResponse,
+  type JupiterQueryParams,
   type JupiterQuoteResponse,
+  Zap,
 } from "../src";
 import {
   JUP_V6_PROGRAM_ADDRESS,
   JUP_V6_ROUTE_DISCRIMINATOR,
   JUP_V6_ROUTE_V2_DISCRIMINATOR,
+  JUP_V6_ROUTE_WITH_ATTESTATION_DISCRIMINATOR,
   JUP_V6_SHARED_ACCOUNTS_ROUTE_DISCRIMINATOR,
   JUP_V6_SHARED_ACCOUNTS_ROUTE_V2_DISCRIMINATOR,
+  JUP_V6_SHARED_ACCOUNTS_ROUTE_WITH_ATTESTATION_DISCRIMINATOR,
 } from "../src/constants";
 import { createSvmRpc } from "./helpers/rpc";
 import { getAssociatedTokenAddress } from "./helpers/token";
@@ -85,7 +89,36 @@ describe.each([JupiterApiVersion.V1, JupiterApiVersion.V2])(
   },
 );
 
-// Account positions of Jupiter's IDL, tests/fixtures/jupiter.json
+it("requests a v0 swap without attestation unless told otherwise", async () => {
+  const fetch = vi.fn(async (_url: string) => new Response("{}"));
+  vi.stubGlobal("fetch", fetch);
+  const sentParams = async (queryParams?: JupiterQueryParams) => {
+    await getJupiterQuote({
+      inputMint: NATIVE_MINT,
+      outputMint: SYSTEM_PROGRAM_ADDRESS,
+      amount: 1_000n,
+      user: SYSTEM_PROGRAM_ADDRESS,
+      queryParams,
+    });
+    const { searchParams } = new URL(fetch.mock.lastCall![0]);
+    return Object.fromEntries(searchParams);
+  };
+
+  expect(await sentParams()).toMatchObject({
+    transactionVersion: "0",
+    attestFlow: "false",
+  });
+  expect(await sentParams({ transactionVersion: 1 })).toMatchObject({
+    transactionVersion: "1",
+    attestFlow: "false",
+  });
+  expect(await sentParams({ attestFlow: true })).toMatchObject({
+    transactionVersion: "0",
+    attestFlow: "true",
+  });
+});
+
+// Account positions of Jupiter's on-chain IDL. tests/fixtures/jupiter.json is from before the attested variants
 describe.each([
   {
     name: "route",
@@ -115,11 +148,25 @@ describe.each([
     authority: 1,
     destinations: [5],
   },
+  {
+    name: "route_with_attestation",
+    discriminator: JUP_V6_ROUTE_WITH_ATTESTATION_DISCRIMINATOR,
+    amountInOffset: 8,
+    authority: 0,
+    destinations: [2, 7],
+  },
+  {
+    name: "shared_accounts_route_with_attestation",
+    discriminator: JUP_V6_SHARED_ACCOUNTS_ROUTE_WITH_ATTESTATION_DISCRIMINATOR,
+    amountInOffset: 9,
+    authority: 1,
+    destinations: [5],
+  },
 ])("$name", ({ discriminator, amountInOffset, authority, destinations }) => {
   const AMOUNT = 1_000n;
   const rpc = createSvmRpc(new LiteSVM());
 
-  async function buildSwap(
+  async function buildQuote(
     user: Address,
     outputMint: Address,
     {
@@ -149,7 +196,7 @@ describe.each([
       pubkeys[Number(index)] = account;
     }
 
-    const quote = {
+    return {
       inAmount: AMOUNT.toString(),
       setupInstructions: [],
       swapInstruction: {
@@ -163,6 +210,10 @@ describe.each([
       },
       addressesByLookupTableAddress: null,
     } as unknown as JupiterBuildResponse;
+  }
+
+  async function buildSwap(...params: Parameters<typeof buildQuote>) {
+    const [user, outputMint] = params;
     return buildJupiterSwapTransaction(
       rpc,
       createNoopSigner(user),
@@ -170,7 +221,7 @@ describe.each([
       outputMint,
       AMOUNT,
       50,
-      quote,
+      await buildQuote(...params),
     );
   }
 
@@ -197,5 +248,32 @@ describe.each([
     await expect(
       buildSwap(user, mint, { amountIn: AMOUNT + 1n }),
     ).rejects.toThrow("Jupiter swap instruction swaps 1001");
+  });
+
+  const isAttested = [
+    JUP_V6_ROUTE_WITH_ATTESTATION_DISCRIMINATOR,
+    JUP_V6_SHARED_ACCOUNTS_ROUTE_WITH_ATTESTATION_DISCRIMINATOR,
+  ].includes(discriminator);
+  it(`is ${isAttested ? "refused" : "accepted"} in a zap out`, async () => {
+    const [user, { address: mint }] = await Promise.all([
+      generateKeyPairSigner(),
+      generateKeyPairSigner(),
+    ]);
+    const zapOut = new Zap(rpc).zapOutThroughJupiter({
+      user,
+      inputMint: NATIVE_MINT,
+      outputMint: mint,
+      inputTokenProgram: TOKEN_PROGRAM_ADDRESS,
+      outputTokenProgram: TOKEN_PROGRAM_ADDRESS,
+      jupiterSwapResponse: await buildQuote(user.address, mint),
+      maxSwapAmount: AMOUNT,
+      percentageToZapOut: 100,
+    });
+
+    if (isAttested) {
+      await expect(zapOut).rejects.toThrow("attested Jupiter swap");
+    } else {
+      await expect(zapOut).resolves.toBeDefined();
+    }
   });
 });

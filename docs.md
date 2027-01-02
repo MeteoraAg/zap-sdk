@@ -20,7 +20,7 @@
 
 ## Building Transactions
 
-Every Zap method that builds on-chain work returns the same shape, and the client builds the transactions itself, in any format (legacy or v0):
+Every Zap method that builds on-chain work returns the same shape, and the client builds the transactions itself, in any format (legacy, v0 or v1):
 
 ```typescript
 type ZapInstructionsResponse = {
@@ -40,7 +40,7 @@ The methods are `buildZapInDammV2Transaction`, `buildZapInDlmmTransaction`, `bui
 
 The instructions must run in that order, but they can be split across several transactions at any point, because the state passed between steps is kept in accounts. Pack them in order and start a new transaction when the next instruction does not fit. When the instructions are split, a later transaction can fail after earlier ones landed (for example, the swap lands but the zap-in fails), so send split transactions as a Jito bundle.
 
-`addressesByLookupTableAddress` holds the lookup tables used by the Jupiter swap instructions, each table once, and is empty when no Jupiter swap is involved. Pass it to `compressTransactionMessageUsingAddressLookupTables`. With Jupiter API v2 the tables come from the Jupiter response without an RPC call. With Jupiter API v1 the SDK fetches the tables with one RPC call.
+`addressesByLookupTableAddress` holds the lookup tables used by the Jupiter swap instructions, each table once, and is empty when no Jupiter swap is involved or the swap was requested with `transactionVersion: 1`. In a v0 transaction, pass it to `compressTransactionMessageUsingAddressLookupTables`. With Jupiter API v2 the tables come from the Jupiter response without an RPC call. With Jupiter API v1 the SDK fetches the tables with one RPC call.
 
 The returned instructions contain no compute budget instructions, because the right limit depends on how the instructions are grouped. Set the compute unit limit and price for each transaction yourself, for example by simulating it. The DLMM zap-in instruction of `rebalanceDlmmPosition` was measured at about 462k compute units; without a compute unit limit a transaction gets 200k units per instruction (up to 1.4M), which may not cover it.
 
@@ -70,6 +70,35 @@ const transaction = await signTransactionMessageWithSigners(message);
 ```
 
 When the instructions do not fit in one transaction, split them in order. `buildV0Transactions` in `examples/helpers.ts` shows one way to do it.
+
+#### Version 1 transactions
+
+A v1 transaction holds up to 4096 bytes and 64 accounts and takes no lookup tables. Its compute unit limit and loaded accounts data size limit default to zero, so set both:
+
+```typescript
+const message = pipe(
+  createTransactionMessage({ version: 1 }),
+  (m) => setTransactionMessageFeePayerSigner(user, m),
+  (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+  (m) => appendTransactionMessageInstructions(instructions, m),
+  (m) => setTransactionMessageComputeUnitLimit(1_400_000, m),
+  (m) => setTransactionMessageLoadedAccountsDataSizeLimit(64 * 1024 * 1024, m),
+);
+```
+
+The default Jupiter quotes work in v1 transactions too. To request a v1 swap from Jupiter, pass `transactionVersion: 1` in `jupiterQuoteOptions`, or in the `queryParams` of `getJupiterQuote`. It comes without lookup tables, so send it in a v1 transaction. Jupiter does not accept `maxBytes` with it.
+
+Jupiter can also sign a v1 swap. It says that market makers may offer a better price for these [attested swaps](https://developers.jup.ag/docs/swap/advanced/attested-swaps). To allow them in a zap in or in `rebalanceDlmmPosition`, pass `attestFlow: true` as well:
+
+```typescript
+jupiterQuoteOptions: {
+  maxAccounts: 40,
+  transactionVersion: 1,
+  attestFlow: true,
+}
+```
+
+Do not pass `attestFlow: true` for a zap out. `zapOutThroughJupiter` throws for an attested swap, because the Zap program does not accept one.
 
 ---
 
@@ -609,10 +638,10 @@ const quoteResponse = await getJupiterQuote(
 
 - This function is used to get Jupiter quote from Jupiter API.
 - Any issues with the api you can check out [Jupiter's Build API Documentation](https://developers.jup.ag/docs/swap/build)
-- `queryParams` is forwarded to Jupiter as-is, and nothing else is sent, so Jupiter uses its own default for every parameter not given. Check Jupiter's docs for the parameters each API version accepts. `queryParams` cannot override `inputMint`, `outputMint`, `amount` or `taker`.
+- `queryParams` is forwarded to Jupiter as-is. Under v2, the SDK sends `transactionVersion=0` and `attestFlow=false` unless you pass them, so the quote comes with its lookup tables and also works in a v1 transaction. Jupiter uses its own default for every other parameter not given. Check Jupiter's docs for the parameters each API version accepts. `queryParams` cannot override `inputMint`, `outputMint`, `amount` or `taker`.
 - With a low `maxAccounts` (examples use `40` or `50`), the route is **not** the same as a Jupiter UI quote.
 - `slippageBps` only covers move within the quoted route. It does **not** mean `outAmount` is a fair market vs input. Validate output / impact / simulated balances before signing. See [Jupiter customer support](https://developers.jup.ag/docs/resources/support#customer-support).
-- The zap-in helpers call this helper with their slippage argument as `slippageBps`, plus the Jupiter query parameters in `jupiterQuoteOptions`, which can override it. When `jupiterQuoteOptions` is omitted, they send only `slippageBps`.
+- The zap-in helpers call this helper with their slippage argument as `slippageBps`, plus the Jupiter query parameters in `jupiterQuoteOptions`, which can override it. When `jupiterQuoteOptions` is omitted, they send only `slippageBps` and the defaults above.
 
 ---
 

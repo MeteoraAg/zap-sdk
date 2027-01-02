@@ -20,6 +20,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ### Breaking Changes
 
+## [3.1.3] - [PR #54](https://github.com/MeteoraAg/zap-sdk/pull/54)
+
+### Added
+
+- Zap ins and `rebalanceDlmmPosition` support Jupiter's attested swaps. Pass `transactionVersion: 1` and `attestFlow: true` in `jupiterQuoteOptions` to allow them. `zapOutThroughJupiter` throws for an attested swap, because the Zap program does not accept one.
+- Added `transactionVersion` and `computeUnitPrice` to `JupiterBuildResponse`. Jupiter returns the compute unit price of a v1 swap there.
+
+### Changed
+
+- With Jupiter API v2, quotes are requested with `transactionVersion=0` and `attestFlow=false`. Pass either one in `jupiterQuoteOptions` or `queryParams` to override it.
+
+### Fixed
+
+- Zaps through Jupiter keep their lookup tables after 1 February 2027, when Jupiter returns v1 swaps by default. v1 swaps have no lookup tables, and `maxBytes` fails with them.
+- Zaps through Jupiter keep working after 1 March 2027, when Jupiter returns attested v1 swaps by default. Earlier versions throw `Unsupported Jupiter instruction discriminator` for those.
+
 ## [3.1.2] - [PR #53](https://github.com/MeteoraAg/zap-sdk/pull/53)
 
 ### Changed

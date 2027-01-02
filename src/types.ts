@@ -131,9 +131,10 @@ export type GetJupiterQuoteParams = {
   user: Address;
   /**
    * Any other Jupiter query parameter, such as `slippageBps` or `maxAccounts`. The SDK forwards them
-   * to Jupiter as-is and sends nothing else, so Jupiter uses its own default for every parameter not
-   * given here. `inputMint`, `outputMint`, `amount` and, under v2, `taker` always come from the fields
-   * above, even when they are also given here.
+   * to Jupiter as-is. Under v2, it sends `transactionVersion=0` and `attestFlow=false` unless they are
+   * given here. Jupiter uses its own default for every other parameter not given. `inputMint`,
+   * `outputMint`, `amount` and, under v2, `taker` always come from the fields above, even when they are
+   * also given here.
    * Jupiter's API docs are the source of truth for the accepted parameters:
    * - v1 `GET /swap/v1/quote`: https://developers.jup.ag/docs/api-reference/swap/v1/quote
    * - v2 `GET /swap/v2/build`: https://developers.jup.ag/docs/api-reference/swap/build
@@ -210,6 +211,8 @@ export interface JupiterInstructionLayout {
   userTransferAuthorityIndex: number;
   /** Indexes of the token accounts that can receive the output. An optional one that is not set holds the Jupiter program */
   destinationTokenAccountIndexes: number[];
+  /** Whether Jupiter signed the swap. The Zap program does not accept such a swap in a zap out */
+  isAttested?: boolean;
 }
 
 export interface JupiterBlockhashWithMetadata {
@@ -241,7 +244,12 @@ export type JupiterAddressLookupTableFields = {
 
 /** Response of v2 `GET /swap/v2/build`: quote and instructions in one object. */
 export type JupiterBuildResponse = JupiterQuoteResponse &
-  JupiterSwapInstructions;
+  JupiterSwapInstructions & {
+    /** The `transactionVersion` the swap was requested with. A v1 swap has no lookup tables. */
+    transactionVersion?: 0 | 1;
+    /** Compute unit price in micro-lamports of a v1 swap. A v0 swap has it in `computeBudgetInstructions`. */
+    computeUnitPrice?: string;
+  };
 
 /** @deprecated v1 `POST /swap/v1/swap-instructions` response. Use `JupiterBuildResponse` / `JupiterSwapInstructions`. */
 export interface JupiterSwapInstructionResponse {
