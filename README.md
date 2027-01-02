@@ -73,7 +73,7 @@ const zap = new Zap(rpc, {
 
 Refer to the [docs](./docs.md) for how to use the functions.
 
-The zap methods return an ordered list of instructions and the address lookup tables they use, not transactions, so you can build legacy or v0 transactions and decide how to split them. See [Building Transactions](./docs.md#building-transactions) for the instruction order, compute budget and lookup table details.
+The zap methods return an ordered list of instructions and the address lookup tables they use, not transactions, so you can build legacy, v0 or v1 transactions and decide how to split them. See [Building Transactions](./docs.md#building-transactions) for the instruction order, compute budget and lookup table details.
 
 ### Program Address
 

@@ -2845,6 +2845,7 @@ export class Zap {
    * @param params.maxSwapAmount - Maximum amount of input token to swap
    * @param params.percentageToZapOut - Percentage of input token to zap out
    * @returns The ordered instructions and the lookup tables of the Jupiter swap
+   * @throws if the Jupiter swap is attested
    */
   async zapOutThroughJupiter(
     params: ZapOutThroughJupiterParams,
@@ -2897,9 +2898,14 @@ export class Zap {
       user,
     );
 
-    const offsetAmountIn = getJupiterInstructionLayout(
-      payloadData,
-    ).amountInOffset(payloadData.length);
+    const { amountInOffset, isAttested } =
+      getJupiterInstructionLayout(payloadData);
+    if (isAttested) {
+      throw new Error(
+        "A zap out cannot use an attested Jupiter swap, get the quote with attestFlow=false",
+      );
+    }
+    const offsetAmountIn = amountInOffset(payloadData.length);
 
     // NEED TO UNWRAP SOL SINCE WE SKIP THIS STEP IN REMOVE LIQUIDITY FOR ACCURATE SOL BALANCE CHECK
     if (inputMint === NATIVE_MINT || outputMint === NATIVE_MINT) {

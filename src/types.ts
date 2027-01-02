@@ -211,6 +211,8 @@ export interface JupiterInstructionLayout {
   userTransferAuthorityIndex: number;
   /** Indexes of the token accounts that can receive the output. An optional one that is not set holds the Jupiter program */
   destinationTokenAccountIndexes: number[];
+  /** Whether Jupiter signed the swap. The Zap program does not accept such a swap in a zap out */
+  isAttested?: boolean;
 }
 
 export interface JupiterBlockhashWithMetadata {
@@ -242,7 +244,12 @@ export type JupiterAddressLookupTableFields = {
 
 /** Response of v2 `GET /swap/v2/build`: quote and instructions in one object. */
 export type JupiterBuildResponse = JupiterQuoteResponse &
-  JupiterSwapInstructions;
+  JupiterSwapInstructions & {
+    /** The `transactionVersion` the swap was requested with. A v1 swap has no lookup tables. */
+    transactionVersion?: 0 | 1;
+    /** Compute unit price in micro-lamports of a v1 swap. A v0 swap has it in `computeBudgetInstructions`. */
+    computeUnitPrice?: string;
+  };
 
 /** @deprecated v1 `POST /swap/v1/swap-instructions` response. Use `JupiterBuildResponse` / `JupiterSwapInstructions`. */
 export interface JupiterSwapInstructionResponse {

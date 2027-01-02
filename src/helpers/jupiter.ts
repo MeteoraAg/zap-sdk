@@ -140,8 +140,8 @@ function jupiterHeaders(apiKey: string, json: boolean): Record<string, string> {
   };
 }
 
-// Jupiter only returns lookup tables with a v0 swap. Its attested swaps are other instructions,
-// which the zap does not support.
+// A v0 swap also works in a v1 transaction, and only a v0 swap comes with lookup tables. An attested
+// swap does not work in a zap out.
 const JUPITER_BUILD_DEFAULTS: JupiterQueryParams = {
   transactionVersion: 0,
   attestFlow: false,
